@@ -427,6 +427,18 @@ impl World {
         is_leg && meets && self.kicking(leg.body as usize).is_some()
     }
 
+    /// Whether bone `bone` of fighter `body`'s trunk lies below his belt ([`BELOW_THE_BELT`]).
+    pub(super) fn below_the_belt(&self, body: usize, bone: usize) -> bool {
+        let rig = self
+            .bodies
+            .get(body)
+            .and_then(|state| state.fighter.as_ref());
+        rig.is_some_and(|rig| {
+            let back = std::iter::once(&rig.pelvis).chain(&rig.spine.bones);
+            back.take(BELOW_THE_BELT).any(|&low| low == bone)
+        })
+    }
+
     /// Whether fighter `body`'s kick is on its way out, and every other key waits for it.
     pub(super) fn kick_goes_out(&self, body: usize) -> bool {
         self.kicking(body)

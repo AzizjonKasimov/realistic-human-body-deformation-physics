@@ -56,7 +56,7 @@ BLOCKS = {"hips": (fe.HIPS, fe.SPEED), "speed": (fe.SPEED, fe.LEANS), "leans": (
           "places": (fe.PLACES, fe.TRUNK), "trunk": (fe.TRUNK, fe.MOVE), "move": (fe.MOVE, fe.AGE),
           "age": (fe.AGE, fe.OTHER), "other": (fe.OTHER, fe.LAST), "last": (fe.LAST, fe.BODY),
           "the other's body": (fe.BODY, fe.PLACE), "its place": (fe.PLACE, fe.KICK), "a kick": (fe.KICK, fe.BLOCK),
-          "a block": (fe.BLOCK, fe.OBS)}
+          "a block": (fe.BLOCK, fe.AT_BODY), "a punch at the body": (fe.AT_BODY, fe.OBS)}
 
 
 class PolicyActions:
@@ -189,7 +189,8 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["p_age"][w, k] = torch_state["p_age"][w, k] = punch.age
                     torch_state["p_thrown"][w, k], torch_state["p_bent_back"][w, k] = punch.thrown, punch.bent_back
                     host["p_landed"][w, k] = punch.landed_after is not None
-                    host["p_clear"][w, k], host["p_blocked"][w, k] = punch.clear, punch.blocked
+                    host["p_clear"][w, k], host["p_blocked"][w, k], host["p_outside"][w, k] = punch.clear, punch.blocked, punch.outside
+                    host["p_at_body"][w, k], host["p_hit"][w, k] = punch.at_body, punch.hit
                     host["p_landed_speed"][w, k] = punch.landed_speed or 0.0
                     host["p_landed_weight"][w, k] = punch.landed_weight or 0.0
                     host["p_straight"][w, k] = punch.landed_straight
@@ -263,7 +264,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 torch_state["floored"][w, k], torch_state["up_for"][w, k] = side.floored, side.up_for
                 # A blow's key waiting for the one going out (`pair_env.PUNCH_GOES_OUT`), and a step's for
                 # a kick (`KICK_GOES_OUT`).
-                blows = [key for key in side.keys if key in (pe.JAB_KEY, pe.CROSS_KEY, pe.KICK_KEY)]
+                blows = [key for key in side.keys if key in pe.STRIKE_KEYS]
                 steps = [key for key in side.keys if key in (pe.IN_KEY, pe.OUT_KEY)]
                 if steps and kick is None:
                     raise RuntimeError("a step's key waiting between actions with no kick")

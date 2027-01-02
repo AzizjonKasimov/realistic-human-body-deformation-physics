@@ -36,7 +36,7 @@
 //! fight's rules until it stands again (`rise.rs`), and its AI gets it up,
 //! asked to stand.
 
-use super::mover::{Driven, Move};
+use super::mover::{Driven, Move, Target};
 use super::one_ai::{self, FIST_SET_OFF};
 use super::policy::Policy;
 use super::reading::{action_seconds, chest_lean, fighter_of, read_fighter, Reading};
@@ -207,25 +207,27 @@ fn punching_side(clip: Clip) -> Side {
 }
 
 /// A punch under way (`AiMover::punching`), a strike from its key
-/// (`Mover::throw`): its hand, where its fist stood forward of the
+/// (`Mover::throw`): its hand, what it is aimed at, where its fist stood forward of the
 /// hips as it was asked for (`World::punch_reach`), whether its fist has set
 /// off (gone `FIST_SET_OFF` forward of that), and how long ago it was asked
 /// for, in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Punch {
     hand: Side,
+    at: Target,
     guard: f64,
     set_off: bool,
     age: f64,
 }
 
 /// A blow asked for: with the lead hand, with the rear one, with the one its AI would take
-/// (`one_ai::punches_with`), or with the legs.
+/// (`one_ai::punches_with`), at his head or at his body, or with the legs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Blow {
     Jab,
     Cross,
     Punch,
+    BodyPunch,
     Kick,
 }
 
@@ -602,6 +604,7 @@ impl World {
             Move::Jab if free[0] => ai.punch = Some(Blow::Jab),
             Move::Cross if free[1] => ai.punch = Some(Blow::Cross),
             Move::Punch if free[0] || free[1] => ai.punch = Some(Blow::Punch),
+            Move::BodyPunch if free[0] || free[1] => ai.punch = Some(Blow::BodyPunch),
             Move::Kick if kicks => ai.punch = Some(Blow::Kick),
             Move::StepIn | Move::StepOut => {
                 ai.walk = Some(Walk {
@@ -814,8 +817,9 @@ impl World {
     }
 
     /// A step's key held on past a tap (`Move::Walk`) walks fighter `body` on that way, his place as far ahead of him
-    /// as it may lie, whatever else he does or the other does, until it is let go: then he stops. As his practice
-    /// has it (`pair_env.PairPractice.walks_on`).
+    /// as it may lie, whatever else he does or the other does, until it is let go: then he stops. But he stands to kick, from its
+    /// key until the leg is out, as every other key waits for that: sent on back meanwhile, on one leg, his kick came out 4 times in
+    /// 15. As his practice has it (`pair_env.PairPractice.walks_on`).
     fn walks_on(&self, body: usize, ai: &mut AiMover) {
         let was = std::mem::take(&mut ai.walks_on);
         let held = ai.held.filter(|held| held.actions >= TAP_ACTIONS);
@@ -833,8 +837,12 @@ impl World {
                 forward: way > 0.0,
                 age: 2.0 * action_seconds(self),
             });
-            ai.place = Some(at + way * one_ai::PLACE_MOST);
             ai.walks_on = true;
+            if ai.punch == Some(Blow::Kick) {
+                ai.place = Some(at);
+            } else if !self.kick_goes_out(body) {
+                ai.place = Some(at + way * one_ai::PLACE_MOST);
+            }
         } else if let Some(walk) = ai.walk.filter(|_| was) {
             ai.place = Some(at + if walk.forward { STOPS_IN } else { -STOPS_IN });
             ai.walk = None;
@@ -869,7 +877,13 @@ impl World {
         let waits = self.kick_goes_out(body);
         let stepped = (ai.walk).filter(|walk| !waits && self.just_pressed(walk));
         let at = one_ai::stands_at(&read_fighter(self, body));
-        let place = one_ai::place_kept(ai.place, at, stepped.map(|walk| walk.forward));
+        // (One who is down is in nobody's way: he walks over him, `turning.rs`.)
+        let apart = if self.passing_through {
+            f64::INFINITY
+        } else {
+            self.hips_room(body) + super::mover::NEAREST_STAND
+        };
+        let place = one_ai::place_kept(ai.place, at, stepped.map(|walk| walk.forward), apart);
         ai.place = Some(place);
         let left = |walk: Walk| if walk.forward { place - at } else { at - place };
         if !waits && ai.walk.is_some_and(|walk| left(walk) < one_ai::PLACE_NEAR) {
@@ -1011,9 +1025,10 @@ impl World {
         let intended = base - one_ai::MOVES.len() - 4..base - 3;
         late[intended.clone()].copy_from_slice(&fresh[intended]);
         // The other's body, seen after them, reaches it late as its jaw does;
-        // where its own place is, and whether it is asked for a kick or a block, last of all, do not.
+        // where its own place is, and whether it is asked for a kick, a block or a punch at his body, last of all, do not.
         if self.materials.ai_sees_body {
-            let place = fresh.len() - 1 - one_ai::KICK_SEEN - one_ai::BLOCK_SEEN;
+            let place =
+                fresh.len() - 1 - one_ai::KICK_SEEN - one_ai::BLOCK_SEEN - one_ai::AT_BODY_SEEN;
             let body = place - one_ai::BODY_SEEN;
             late[base..body].copy_from_slice(&fresh[base..body]);
             late[place..].copy_from_slice(&fresh[place..]);
@@ -1115,6 +1130,8 @@ impl World {
             seen.push(ai.place.map_or(0.0, |place| place - at) as f32);
             seen.push(f32::from(u8::from(ai.clip == Clip::Kick)));
             seen.push(f32::from(u8::from(ai.clip == Clip::Block)));
+            let at_body = (ai.punching).is_some_and(|punch| punch.at == Target::Body);
+            seen.push(f32::from(u8::from(at_body)));
         }
         (seen, base)
     }
@@ -1854,11 +1871,16 @@ impl World {
                 // counted from the key, and not at all counted so
                 // (`tests::diagnosis`, runs hardhit and judge_on).
                 let hand = punching_side(wanted);
+                let at = match asked {
+                    Some(Blow::BodyPunch) => Target::Body,
+                    _ => Target::Head,
+                };
                 if let Some(mover) = self.bodies[body].mover.as_mut() {
-                    mover.throw(hand, PUNCH_LANDS_FOR, PUNCH_BACK_MOST);
+                    mover.throw(hand, at, PUNCH_LANDS_FOR, PUNCH_BACK_MOST);
                 }
                 ai.punching = Some(Punch {
                     hand,
+                    at,
                     guard: self.punch_reach(body, hand),
                     set_off: false,
                     age: 0.0,
@@ -1952,7 +1974,7 @@ impl World {
             Blow::Kick => return Clip::Kick,
             Blow::Jab => Side::Lead,
             Blow::Cross => Side::Rear,
-            Blow::Punch => {
+            Blow::Punch | Blow::BodyPunch => {
                 let free = [Limb::LeftArm, Limb::RightArm].map(|arm| !self.limp(body, arm));
                 let other = match ai.clip {
                     Clip::Jab => Side::Rear,
@@ -2091,6 +2113,7 @@ pub(crate) mod tests {
     mod sees_body;
     mod shoulders;
     mod slips;
+    mod targets;
     pub(crate) mod through;
     pub(crate) mod timing;
     mod walk;

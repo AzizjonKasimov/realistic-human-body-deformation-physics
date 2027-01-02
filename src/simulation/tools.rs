@@ -24,6 +24,7 @@
 use super::belly::BELLY_PRESSED;
 use super::bending::pressed_stretch;
 use super::cover::struck_mass;
+use super::mover::{aimed_part, Target};
 use super::press::{Arm, Press, Sweep};
 use super::soft::{perpendicular, KG_PER_MASS};
 use super::*;
@@ -529,8 +530,11 @@ pub(super) struct Spared {
     /// The body throwing the fist.
     puncher: Option<u8>,
     /// For each of the world's first bodies, a bit for each of its sheets of
-    /// flesh the fist passes (`Point::sheet`).
+    /// flesh the fist passes (`Point::sheet`); and for each that it passes all of but what it is
+    /// aimed at, which is the other.
     sheets: [u32; 4],
+    aimed: [u32; 4],
+    at: Option<Target>,
 }
 
 impl Spared {
@@ -538,7 +542,7 @@ impl Spared {
     pub(super) fn body(puncher: u8) -> Self {
         Self {
             puncher: Some(puncher),
-            sheets: [0; 4],
+            ..Self::default()
         }
     }
 
@@ -552,14 +556,30 @@ impl Spared {
         self
     }
 
-    /// Whether the strike leaves sheet `sheet` of body `body` alone.
-    pub(super) fn holds(&self, body: u8, sheet: u8) -> bool {
-        self.puncher == Some(body)
-            || self
-                .sheets
-                .get(body as usize)
-                .is_some_and(|mask| sheet < 32 && mask & (1 << sheet) != 0)
+    /// And all of sheet `sheet` of body `body` but `at`, what the fist is aimed at.
+    pub(super) fn and_all_but(mut self, body: u8, sheet: u8, at: Target) -> Self {
+        if let Some(mask) = self.aimed.get_mut(body as usize) {
+            if sheet < 32 {
+                *mask |= 1 << sheet;
+            }
+        }
+        self.at = Some(at);
+        self
     }
+
+    /// Whether the strike leaves a point or a bone of sheet `sheet` of body `body` alone, which is of `part` of it
+    /// (`mover::aimed_part`).
+    pub(super) fn holds(&self, body: u8, sheet: u8, part: Option<Target>) -> bool {
+        let of = |masks: &[u32; 4]| {
+            (masks.get(body as usize)).is_some_and(|mask| sheet < 32 && mask & (1 << sheet) != 0)
+        };
+        self.puncher == Some(body) || of(&self.sheets) || part != self.at && of(&self.aimed)
+    }
+}
+
+/// What of a fighter a point held as `hold` says is, for a fist aimed at it.
+fn part_held(hold: &PointHold, bones: &[BoneSegment], bodies: &[BodyState]) -> Option<Target> {
+    aimed_part(hold.posture.bones[0], bones, bodies)
 }
 
 /// What a fist a fighter threw did as it landed (`land_fist`).
@@ -1969,7 +1989,11 @@ impl World {
             let point = &self.points[index];
             !point.pinned
                 && !point.is_ghost()
-                && !spares.holds(point.body, point.sheet)
+                && !spares.holds(
+                    point.body,
+                    point.sheet,
+                    part_held(&self.point_holds[index], &self.bones, &self.bodies),
+                )
                 && is_flesh(&self.flesh, index)
         };
         self.springs
@@ -2019,7 +2043,11 @@ impl World {
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned
                 || !is_flesh(&self.flesh, index)
-                || strike.spares.holds(point.body, point.sheet)
+                || strike.spares.holds(
+                    point.body,
+                    point.sheet,
+                    part_held(&self.point_holds[index], &self.bones, &self.bodies),
+                )
             {
                 continue;
             }
@@ -2119,7 +2147,11 @@ impl World {
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned
                 || !is_flesh(&self.flesh, index)
-                || strike.spares.holds(point.body, point.sheet)
+                || strike.spares.holds(
+                    point.body,
+                    point.sheet,
+                    part_held(&self.point_holds[index], &self.bones, &self.bodies),
+                )
             {
                 continue;
             }
@@ -2192,7 +2224,8 @@ impl World {
                 (bone.a, bone.b) = (add(bone.a, a), add(bone.b, b));
             }
             // Tools pass the spine.
-            if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
+            let part = aimed_part(i, &self.bones, &self.bodies);
+            if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet, part) {
                 continue;
             }
             let pair = closest_segment_points(shape.axis_start, shape.axis_end, bone.a, bone.b);
@@ -2383,7 +2416,11 @@ impl World {
             let spring = self.springs[spring_index];
             if spring.broken
                 || !self.spring_in_flesh(spring)
-                || spares.holds(self.points[spring.a].body, self.points[spring.a].sheet)
+                || spares.holds(
+                    self.points[spring.a].body,
+                    self.points[spring.a].sheet,
+                    part_held(&self.point_holds[spring.a], &self.bones, &self.bodies),
+                )
             {
                 continue;
             }

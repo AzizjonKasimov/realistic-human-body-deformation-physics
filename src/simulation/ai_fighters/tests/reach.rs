@@ -13,7 +13,7 @@ use crate::simulation::on_all_cores::all_in_order;
 use crate::simulation::reading::fighter_of;
 
 /// The distances the fighters are built at, in hundredths of a body height.
-const FROM: usize = 48;
+const FROM: usize = 24;
 const TO: usize = 66;
 /// How long they stand before the key, and how long the punch is watched, in
 /// steps.
@@ -224,24 +224,26 @@ fn print_punches_in_a_row() {
 /// Prints what stops a punch's fist on its way: from `RP_FROM` body heights
 /// (0.48), each step from the punch's setting off, where its fist is from the
 /// other's jaw, how fast it goes and the way it points, and how much each phase
-/// of the step changed its speed, in metres a second forward and up (`RP_CROSS`
-/// for a cross, `RP_SET` for settings; `cargo test --release --lib
+/// of the step changed its speed, in metres a second forward and up (`RP_MADE=cross`
+/// for a cross, `body` for one at his body, `RP_BLOCKS=1` at one who blocks, `RP_SET` for settings; `cargo test --release --lib
 /// print_what_stops_a_fist -- --ignored --nocapture`).
 #[test]
 #[ignore = "prints what stops a punch's fist; run with --ignored --nocapture"]
 fn print_what_stops_a_fist() {
     let spacing = std::env::var("RP_FROM").map_or(0.48, |value| value.parse().expect("a distance"));
-    let made = if std::env::var("RP_CROSS").is_ok() {
-        Move::Cross
-    } else {
-        Move::Jab
+    let made = match std::env::var("RP_MADE").as_deref() {
+        Ok("cross") => Move::Cross,
+        Ok("body") => Move::BodyPunch,
+        _ => Move::Jab,
     };
     let mut world = fighters_at(spacing);
-    for _ in 0..STANDING {
-        step_world(&mut world, &[]);
+    let blocks = std::env::var("RP_BLOCKS").is_ok();
+    for step in 0..STANDING {
+        let keys = [(1, Move::Block(true))];
+        step_world(&mut world, if blocks && step == 50 { &keys } else { &[] });
     }
     let rigs = [0, 1].map(|body| fighter_of(&world, body).0);
-    let hand = rigs[0].hands[usize::from(made == Move::Cross)];
+    let hand = rigs[0].hands[usize::from(made != Move::Jab)];
     let metres = world.mm_per_px() * 0.001;
     let dt = world.materials.fixed_dt;
     for step in 1..=20 {
@@ -264,6 +266,8 @@ fn print_what_stops_a_fist() {
             }
         }
         phases.retain(|(_, x, y)| x.abs().max(y.abs()) >= 0.4);
+        let strike = world.mover_line(0);
+        println!("      {}", strike.rsplit("; ").next().unwrap_or_default());
         let told: Vec<String> = (phases.iter())
             .map(|(name, x, y)| format!("{name} {x:+.1} {y:+.1}"))
             .collect();

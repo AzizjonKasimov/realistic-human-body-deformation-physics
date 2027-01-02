@@ -215,11 +215,10 @@ const KICKS_FROM: f64 = 0.50;
 /// blows from `near` his middle.
 fn go_over(seed: u64, does: Over, seconds: f64, limp: f64, near: f64) -> WentOver {
     let mut world = fighters_at(0.50 + 0.12 * drawn(seed, 2));
-    if does != Over::Leaves {
-        // To the left, so that there is floor behind the one who goes down: at the world's side, his lead
-        // foot and hand against it, the other stood over him for as long as he lay there.
-        world.move_across(-0.45 * crate::world_frame().height);
-    }
+    // To the left, so that there is floor behind the one who goes down: at the world's side, his lead
+    // foot and hand against it, the other stood over him for as long as he lay there. And to the right, for one who walks away.
+    let across = if does == Over::Leaves { 0.45 } else { -0.45 };
+    world.move_across(across * crate::world_frame().height);
     let dt = world.materials.fixed_dt;
     let limp_for = limp + 2.0 * drawn(seed, 0);
     let size = 90.0 + 45.0 * drawn(seed, 1);
@@ -266,7 +265,8 @@ fn go_over(seed: u64, does: Over, seconds: f64, limp: f64, near: f64) -> WentOve
                     keys.push((0, Move::StepIn));
                 }
             } else if does == Over::Leaves {
-                keys.push((0, Move::StepOut));
+                // (His step's key held, as a player holds it.)
+                keys.push((0, Move::Walk(-faces as i8)));
             } else if ahead > near {
                 keys.push((0, Move::StepIn));
             } else {
@@ -433,7 +433,8 @@ pub(super) fn in_one_another(near: f64, steps: usize) -> World {
     world
 }
 
-/// Two who stand in one another step apart by themselves, and neither falls for it.
+/// Two who stand in one another step apart by themselves until they are clear of each other and neither goes through the other any
+/// more, and neither falls for it.
 #[test]
 fn two_in_one_another_step_apart() {
     let apart = all_in_order(9, |index| {
@@ -447,11 +448,12 @@ fn two_in_one_another_step_apart() {
                 .contains(&true);
         }
         let hips = |body: usize| world.bones[fighter_of(&world, body).0.pelvis].b.x;
-        ((hips(1) - hips(0)) / fighter_of(&world, 0).1.height, fell)
+        let apart = (hips(1) - hips(0)) / fighter_of(&world, 0).1.height;
+        (apart, world.passing_through, fell)
     });
     assert!(
-        apart.iter().all(|&(apart, fell)| apart > 0.40 && !fell),
-        "two seconds later, hip to hip, and whether one fell: {apart:.2?}"
+        (apart.iter()).all(|&(apart, in_him, fell)| apart > 0.20 && !in_him && !fell),
+        "two seconds later, hip to hip, whether they still pass, and whether one fell: {apart:.2?}"
     );
 }
 
@@ -515,7 +517,7 @@ fn he_walks_over_one_who_lies_there() {
     }
 }
 
-/// A fighter told to step away again and again from one who lies there goes on until the man is well out of
+/// A fighter told to walk away from one who lies there goes on until the man is well out of
 /// reach, as he does from one who stands. (For a day he took one step back and stood: nobody who practised had
 /// stepped away from a man on the floor any more, `pair_env.LEAVES`.)
 #[test]

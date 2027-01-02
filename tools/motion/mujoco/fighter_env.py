@@ -86,14 +86,17 @@ NOBODY = np.array([
     [0.7963, 0.7945], [0.5955, 0.6335], [0.7137, 0.6279], [0.5566, 0.7974], [0.6393, 0.7791], [0.6658, 0.2814],
     [0.8861, 0.2694], [0.7050, 0.0327], [1.0390, 0.0683], [0.6190, 0.0131], [0.9701, 0.0133]])
 JAW_PART = BODY_PARTS.index("jaw")
+# (Where the chest ends and the belly begins.)
+BELLY_PART = BODY_PARTS.index("waist")
 BODY = FIGHT + SEEN_ACT
 PLACE = BODY + 4 * len(BODY_PARTS)
 # Whether it is asked for a kick (`Kick`): last, where an AI from before its kick, which has
 # no number for it, reads none (`one_ai::KICK_SEEN`). The five moves' numbers are all 0 then. After it, and in the
-# same way, whether it is asked to block (`one_ai::BLOCK_SEEN`).
+# same way, whether it is asked to block (`one_ai::BLOCK_SEEN`), and whether its punch is at the other's body (`one_ai::AT_BODY_SEEN`).
 KICK = PLACE + 1
 BLOCK = PLACE + 2
-OBS = PLACE + 3
+AT_BODY = PLACE + 3
+OBS = PLACE + 4
 STEPS_PER_ACTION = 8  # 1/30 s at the copy's 1/240 s step
 ACTION_SECONDS = 1.0 / 30.0
 MOVE_AGE_MOST = 2.0
@@ -580,13 +583,14 @@ class Fighter:
     def observation(self, before: dict | None, move: int, age: float, last_action: np.ndarray,
                     jaw: np.ndarray | None = None, trunk: np.ndarray | None = None,
                     others: np.ndarray | None = None, others_before: np.ndarray | None = None,
-                    place_off: float = 0.0) -> np.ndarray:
+                    place_off: float = 0.0, at_body: bool = False) -> np.ndarray:
         """What the one AI sees (`one_ai::free_observation`), `before` the
         reading an action ago (None: a fighter just begun sees itself still),
         `jaw` where the other fighter's jaw is in the fighter's own frame
         (body heights), if there is one, `others` where each of its
         `BODY_PARTS` is there and `others_before` an action ago (None: seen
-        still), `place_off` how far forward of it its place is."""
+        still), `place_off` how far forward of it its place is, and
+        `at_body` whether its punch is at the other's body."""
         now = self.reading()
         before = before or now
         out = np.zeros(OBS, dtype=np.float32)
@@ -609,7 +613,7 @@ class Fighter:
         if others is not None:
             speeds = (others - (others if others_before is None else others_before)) / ACTION_SECONDS
             out[BODY:PLACE] = np.concatenate([others - now["hips"], speeds], axis=1).reshape(-1)
-        out[PLACE] = place_off
+        out[PLACE], out[AT_BODY] = place_off, at_body
         return out
 
     # -- acting --------------------------------------------------------
@@ -971,8 +975,9 @@ class Punch:
     stood as the key came, whether it has set off, its age since the key,
     and what its pay has seen."""
 
-    def __init__(self, hand: int, guard: float):
-        self.hand = hand
+    def __init__(self, hand: int, guard: float, at_body: bool = False):
+        # (Whether it is at the other's body, and not at his head, and the joules it drove in there.)
+        self.hand, self.at_body, self.hit = hand, at_body, 0.0
         self.guard = guard
         self.set_off = False
         self.age = 0.0
@@ -994,6 +999,10 @@ class Punch:
         # Which parts of the other's arms its knuckles have been clear of while he blocks, and whether it landed on one
         # (`pair_env.PairPractice.guard_met`).
         self.clear, self.blocked = np.zeros(6, dtype=bool), False
+        # Whether its knuckles are outside what it is aimed at: a fist lands on that as it comes at it from outside, and one that
+        # lies in it, having set off there or gone in with its side first, lands on nothing until it is out again
+        # (`World::decide_which_fists_can_land`).
+        self.outside = False
         # Whether the other lay on the floor as it began, how far from his jaw its fist was then, and how much nearer it has
         # come since, as a share of that (`pair_env.FIST_TOWARD_SHARE`).
         self.over_him, self.off, self.come = False, 1.0, 0.0

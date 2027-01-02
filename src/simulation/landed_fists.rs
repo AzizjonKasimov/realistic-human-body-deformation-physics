@@ -28,7 +28,7 @@
 //! "Sometimes there is an impact, but after that the hand goes through the head,
 //! and it feels really like the punch is really softened so much" (the user).
 
-use super::mover::{side_of, Sweep};
+use super::mover::{aimed_part, side_of, Sweep};
 use super::sides::BonePiece;
 use super::soft::KG_PER_MASS;
 use super::tools::Spared;
@@ -254,7 +254,11 @@ impl World {
     fn measure_fist_blow(&self, blow: &FistBlow, h: f64) -> Option<BlowMet> {
         let bone = self.bones[blow.touched];
         if bone.body as usize == blow.body
-            || blow.spares.holds(bone.body, bone.sheet)
+            || (blow.spares).holds(
+                bone.body,
+                bone.sheet,
+                aimed_part(blow.touched, &self.bones, &self.bodies),
+            )
             || bone.pinned
             || bone.splinter
             || bone.flesh <= 0.0
@@ -278,14 +282,19 @@ impl World {
         })
     }
 
-    /// What a fist's blow that an arm stopped does to it (`World::strike_arm`): the energy that the two
-    /// lose as they go on together.
-    fn hurt_a_guard(&mut self, met: BlowMet) {
+    /// What a fist's blow does to an arm that stopped it (`World::strike_arm`), or to a belly or a chest (`World::strike_body`): the
+    /// energy that the two lose as they go on together. Below the belt it does nothing, as a kick's (`kicks::BELOW_THE_BELT`).
+    fn hurt_by_a_fist(&mut self, met: BlowMet) {
         let bone = self.bones[met.struck];
+        let body = bone.body as usize;
+        let metres = self.mm_per_px() * 0.001;
+        let joules = 0.5 * met.impulse * met.closing * KG_PER_MASS * metres * metres;
         if let Some(side) = side_of(bone.limb).filter(|_| self.of_a_guard(&bone)) {
-            let metres = self.mm_per_px() * 0.001;
-            let joules = 0.5 * met.impulse * met.closing * KG_PER_MASS * metres * metres;
-            self.strike_arm(bone.body as usize, side, joules);
+            self.strike_arm(body, side, joules);
+        } else if self.part_of_fighter(body, met.struck) == Struck::Body
+            && !self.below_the_belt(body, met.struck)
+        {
+            self.strike_body(body, joules, true);
         }
     }
 
@@ -314,7 +323,7 @@ impl World {
             }
             if let Some(met) = self.measure_fist_blow(blow, h) {
                 blow.passing = Some((met.impulse, 0.0));
-                self.hurt_a_guard(met);
+                self.hurt_by_a_fist(met);
                 #[cfg(test)]
                 self.blows_met.push((blow.body, met));
             }

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -147,6 +148,12 @@ def learner_with(state: dict | None, base: Path) -> dict:
     return {"clips": saved["clips"], "learner": learner}
 
 
+def known_settings() -> set[str]:
+    """The names of the engine's settings (`src/simulation/tuning.rs`)."""
+    told = (Path(__file__).resolve().parents[3] / "src" / "simulation" / "tuning.rs").read_text(encoding="utf-8")
+    return set(re.findall(r"^\s+(\w+),$", told, re.M))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run", type=Path)
@@ -178,6 +185,12 @@ def main():
     laid = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").split())
     learned = ["ai_sees_body=true", "ai_looks_to_strike=true"] + (["ai_keeps_place=true"] if saved.get("places") else [])
     laid.update(item.split("=", 1) for item in learned + args.set)
+    # (What the copy was built with and the engine has no more is left out: it refuses a setting it does not know.)
+    gone = [name for name in laid if name not in known_settings()]
+    for name in gone:
+        del laid[name]
+    if gone:
+        print(f"no settings of the engine's any more, left out: {', '.join(gone)}")
     path.write_bytes(("\n".join(f"{name}={value}" for name, value in laid.items()) + "\n").encode("utf-8"))
     if built and built != base_body:
         print(f"the body the copy was built from ({folder}): {', '.join(s for s in built if s not in base_body)} besides --base's")

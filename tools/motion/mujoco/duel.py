@@ -13,9 +13,6 @@ the fights have the first AI on the left. About 10 seconds a pair.
 
 An AI that learns with others like it gets better at landing its strikes as they get better at avoiding them, so its
 own practice does not say whether it learned to defend itself: an older AI's strikes at it do (2027-01-01).
-
-An AI named `RUN\\policy.pt+SCHOOL\\policy.pt` is the first with what the second, a learner for getting out of a kick's way
-alone (`ppo.py --guard-school`), answers laid over its own.
 """
 
 from __future__ import annotations
@@ -30,7 +27,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fighter_env as fe  # noqa: E402
 import pair_env as pe  # noqa: E402
-from lay_moves import Guard, practise_kicks  # noqa: E402
+from lay_moves import practise_kicks  # noqa: E402
 from ppo import Player, engine_action, is_down  # noqa: E402
 
 # How many actions the fighters have to settle in before what they do counts.
@@ -100,19 +97,12 @@ def main() -> None:
     pe.HURTS = 1.0
     from pair_gpu import PairGpu
 
-    named = [[Path(part) for part in ai.split("+")] for ai in args.ais]
-    saved = [torch.load(paths[0], map_location="cpu", weights_only=False) for paths in named]
+    named = [Path(ai) for ai in args.ais]
+    saved = [torch.load(path, map_location="cpu", weights_only=False) for path in named]
     copies = PairGpu(args.folder or Path(saved[0]["model_folder"]), args.worlds, 0, vary=True, pay="hard")
 
-    def playing(each, paths):
-        base = Player(each).to(copies.dev)
-        if len(paths) == 1:
-            return base
-        guard = Guard(paths[1], copies.dev)
-        return lambda obs: guard.over(obs, base(obs), copies)
-
-    ais = [playing(each, paths) for each, paths in zip(saved, named)]
-    names = ["+".join(path.parent.name for path in paths) for paths in named]
+    ais = [Player(each).to(copies.dev) for each in saved]
+    names = [path.parent.name for path in named]
     world, side = torch.arange(copies.n, device=copies.dev) // 2, torch.arange(copies.n, device=copies.dev) % 2
     # The first AI stands on the left in every other world.
     is_first = (side == world % 2)

@@ -29,8 +29,9 @@ pub enum Move {
     /// A straight punch with the rear hand, the hips and shoulders turning
     /// through.
     Cross,
-    /// A straight punch with whichever hand its AI would take now (`one_ai::ARM_CHOICE`).
+    /// A punch at his head with whichever hand its AI would take now (`one_ai::ARM_CHOICE`), and one at his body.
     Punch,
+    BodyPunch,
     /// A strike with the legs (`kicks.rs`).
     Kick,
     /// Arms that stop what comes at it, from `true` until `false` (`guard.rs`).
@@ -72,6 +73,40 @@ pub(super) const NEAREST_STAND: f64 = 0.50;
 /// (`World::note_passing_parts`): three quarters of it, a quarter of their
 /// flesh inside each other, where meeting all at once throws them apart.
 const PASSING_DEPTH: f64 = 0.75;
+
+/// How far off what it is aimed at a fist's knuckles are once it is outside that, in metres: a fist's reach past them
+/// (`World::fist_outside`; `pair_env.FIST_REACH`).
+const FIST_CLEAR_METRES: f64 = 0.022;
+
+/// What a punch is aimed at. It goes through all else of him, past it as one sees it from the side, but for the arms of one who
+/// blocks (the user, 2027-01-02: "if they're aiming for the head, then they can go through other body parts and then just like hit
+/// the head. If they want to punch the body, then they can just go through other body parts, unless it's, the other fighter is using
+/// block"). Until then a punch landed on whatever came first: from near him the arm met his chest and the punch was over, and chest to
+/// chest, where every arm lies across him, none landed on anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Head,
+    /// His trunk, from his hips to his shoulders.
+    Body,
+}
+
+/// What of a fighter his bone `bone` is, and the flesh on it, for a punch aimed at it; of his neck, none. (Flesh that hangs on no bone is his
+/// trunk's.)
+pub(super) fn aimed_part(
+    bone: usize,
+    bones: &[BoneSegment],
+    bodies: &[BodyState],
+) -> Option<Target> {
+    let Some(of) = bones.get(bone) else {
+        return Some(Target::Body);
+    };
+    let rig = bodies.get(of.body as usize)?.fighter.as_ref()?;
+    if bone == rig.skull {
+        Some(Target::Head)
+    } else {
+        (bone != rig.cervical).then_some(Target::Body)
+    }
+}
 /// How far apart the bones of two who passed each other must be to meet again, as a share of the flesh
 /// both carry, whose skin lies farther out here and there than that (`World::fighters_clear`): at 1.0 they
 /// pressed on each other with 280 N at once.
@@ -149,6 +184,11 @@ struct Strike {
     /// Whether its fist is left to its knuckles over the substep under way, to land on
     /// what it touches (`World::decide_which_fists_can_land`).
     can_land: bool,
+    /// What it is aimed at, and whether its fist is outside that, or was as it landed there (`World::decide_which_fists_can_land`).
+    at: Target,
+    outside: bool,
+    /// How fast its fist went as the substep under way began, in metres a second.
+    came: f64,
 }
 
 impl Strike {
@@ -317,20 +357,23 @@ impl Mover {
         self.last_hips = None;
     }
 
-    /// A punch with its `hand` begins now (`World::choose_move`): marked as
+    /// A punch with its `hand` at `at` begins now (`World::choose_move`): marked as
     /// one, its fist lands on what it meets ([`World::land_strikes`]) and the
     /// game reads it as a punch (`doing`). Its fist may land for `lands_for`
     /// seconds, and the punch is over `back_for` seconds after it turned
     /// back.
-    pub(super) fn throw(&mut self, hand: Side, lands_for: f64, back_for: f64) {
+    pub(super) fn throw(&mut self, hand: Side, at: Target, lands_for: f64, back_for: f64) {
         self.strike = Some(Strike {
             hand,
+            at,
             age: 0.0,
             lands_for,
             back_for,
             landed: None,
             turned: None,
             can_land: false,
+            outside: false,
+            came: 0.0,
         });
     }
 
@@ -613,9 +656,8 @@ impl World {
 
     /// Whether two parts of two different bodies, each a body and a sheet
     /// of its flesh, would be in each other's way by what each is doing:
-    /// neither is an arm held beside its fighter, and they are not two
-    /// punching arms, which pass each other as two straight punches thrown
-    /// together do; and an arm that guards stops a punching arm and a kicking leg.
+    /// an arm held beside its fighter is in nobody's, and a punching one only, once it has landed, in that of the other's
+    /// head and trunk; an arm that guards stops a punching arm and a kicking leg; and two legs pass each other.
     fn stand_in_the_way(&self, a: (u8, u8), b: (u8, u8)) -> bool {
         let (stands_a, stands_b) = (self.stands(a.0, a.1), self.stands(b.0, b.1));
         let strikes = |of: u8, stands: Stands| {
@@ -631,10 +673,14 @@ impl World {
                 return strikes(of, stands);
             }
         }
-        stands_a != Stands::Beside
-            && stands_b != Stands::Beside
-            && !(stands_a == Stands::Striking && stands_b == Stands::Striking)
-            && !(stands_a == Stands::Leg && stands_b == Stands::Leg)
+        // A punch goes through him on its way out (`Target`), and its arm is in the way of his head and trunk from its landing on.
+        let passes = |arm: (u8, u8), stands: Stands, on: Stands| match stands {
+            Stands::Beside => true,
+            Stands::Striking => on != Stands::Body || !self.arm_landed(arm),
+            Stands::Leg => on == Stands::Leg,
+            _ => false,
+        };
+        !passes(a, stands_a, stands_b) && !passes(b, stands_b, stands_a)
     }
 
     /// Whether two parts of two different bodies, each a body and a sheet
@@ -648,10 +694,8 @@ impl World {
     /// Whether the parts `a` and `b` of two bodies are passing each other
     /// (`note_passing_parts`).
     fn passing(&self, a: (u8, u8), b: (u8, u8)) -> bool {
-        !self.passing_parts.is_empty()
-            && self
-                .passing_parts
-                .contains(&if a <= b { [a, b] } else { [b, a] })
+        let pair = if a <= b { [a, b] } else { [b, a] };
+        self.passing_parts.contains(&pair)
     }
 
     /// Notes, as a step begins, which parts of two side-view fighters are
@@ -731,6 +775,57 @@ impl World {
             }
         }
         self.passing_parts = passing;
+    }
+
+    /// Whether the fist of fighter `body`'s punch `strike` on its way out is outside what it is aimed at, its knuckles at `knuckles`:
+    /// once they are a fist's reach ([`FIST_CLEAR_METRES`]) clear of it, and until they lie in it and can land on nothing. (One that can
+    /// land does so where the two skins are seen to touch, a little deeper than the flesh is thick on average.)
+    fn fist_outside(&self, body: usize, strike: &Strike, knuckles: Vec2) -> bool {
+        let off = (self.bones.iter().enumerate())
+            .filter(|(index, bone)| bone.body as usize != body && self.hits(strike.at, *index))
+            .map(|(_, bone)| {
+                let near = closest_segment_points(knuckles, knuckles, bone.a, bone.b);
+                let out = subtract(knuckles, near.point_b);
+                near.distance - clash::flesh_toward(bone, out)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let clear = FIST_CLEAR_METRES * 1000.0 / self.mm_per_px();
+        off > clear || strike.outside && (strike.can_land || off >= 0.0)
+    }
+
+    /// Whether bone `index` is a whole bone of a fighter's skull, or of his back, as a punch at `at` hits it.
+    fn hits(&self, at: Target, index: usize) -> bool {
+        let bone = &self.bones[index];
+        matches!(
+            bone.part,
+            BonePart::Skull | BonePart::Spine | BonePart::Pelvis
+        ) && !bone.splinter
+            && !bone.pinned
+            && aimed_part(index, &self.bones, &self.bodies) == Some(at)
+    }
+
+    /// Fighter `body`'s punch with the arm on `side`, on its way out or on its way back.
+    fn punch_of(&self, body: usize, side: Side) -> Option<Strike> {
+        let mover = self.bodies.get(body)?.mover.as_ref()?;
+        let strike = mover.strike.filter(|strike| strike.hand == side);
+        strike.or(mover.coming_back[side.index()])
+    }
+
+    /// Whether part `arm` of a body, and its sheet of flesh, is of the arm of a punch that has landed.
+    fn arm_landed(&self, arm: (u8, u8)) -> bool {
+        fighter::arm_of_sheet(arm.1)
+            .and_then(|side| self.punch_of(arm.0 as usize, side))
+            .is_some_and(|strike| strike.landed.is_some())
+    }
+
+    /// Whether bone `fist` is the fist of a punch that landed on bone `met`'s part of the other, which it was aimed at.
+    pub(super) fn fist_at_its_target(&self, fist: usize, met: usize) -> bool {
+        let Some(bone) = (self.bones.get(fist)).filter(|bone| bone.part == BonePart::Hand) else {
+            return false;
+        };
+        side_of(bone.limb)
+            .and_then(|side| self.punch_of(bone.body as usize, side))
+            .is_some_and(|strike| strike.landed.is_some() && self.hits(strike.at, met))
     }
 
     /// Whether no fighter's trunk, head or leg lies in another's trunk or head, or near enough to press
@@ -821,22 +916,23 @@ impl World {
             })
     }
 
-    /// What a fist fighter `body` throws with the arm on `side` leaves
-    /// alone as it lands: its own body, the other bodies' arms, and whatever
-    /// that arm's forearm and hand are passing already
-    /// (`note_passing_parts`).
+    /// What a fist fighter `body` throws with the arm on `side` leaves alone as it lands: its own body, and of another fighter all
+    /// but what it is aimed at, which it comes at from outside (`Target`), and the arms of one who blocks, but those it is passing
+    /// already (`note_passing_parts`).
     fn fist_spares(&self, body: usize, side: Side) -> Spared {
         let mut spared = Spared::body(body as u8);
         let fist = (body as u8, fighter::forearm_sheet(side));
-        for other in (0..self.bodies.len()).filter(|&other| other != body) {
+        let strike = self.punch_of(body, side).filter(|strike| strike.outside);
+        let others = (self.bodies.iter().enumerate())
+            .filter(|(other, state)| *other != body && state.fighter.is_some());
+        for (other, _) in others {
             for sheet in 0..fighter::SHEETS as u8 {
-                if matches!(
-                    self.stands(other as u8, sheet),
-                    Stands::Beside | Stands::Striking
-                ) || self.passing(fist, (other as u8, sheet))
-                {
-                    spared = spared.and_sheet(other as u8, sheet);
-                }
+                let part = (other as u8, sheet);
+                spared = match (self.stands(part.0, sheet), strike) {
+                    (Stands::Guarding, _) if !self.passing(fist, part) => spared,
+                    (Stands::Body, Some(strike)) => spared.and_all_but(part.0, sheet, strike.at),
+                    _ => spared.and_sheet(part.0, sheet),
+                };
             }
         }
         spared
@@ -863,8 +959,18 @@ impl World {
         });
         let strike = mover.strike.map_or(String::from("no punch"), |strike| {
             format!(
-                "{:?} hand's punch {:.3} s old, landed {:?}, turned {:?}",
-                strike.hand, strike.age, strike.landed, strike.turned,
+                "{:?} hand's punch at the {:?} {:.3} s old, {} it, {}, landed {:?}, turned {:?}",
+                strike.hand,
+                strike.at,
+                strike.age,
+                if strike.outside { "outside" } else { "inside" },
+                if strike.can_land {
+                    "can land"
+                } else {
+                    "cannot land"
+                },
+                strike.landed,
+                strike.turned,
             )
         });
         format!(
@@ -1291,9 +1397,11 @@ impl World {
     }
 
     /// Decides, as the substep `h` long begins, for each fist on its way out whether
-    /// it can land (`cannot_land`): one that can is left to its knuckles over the
-    /// substep and lands on what it touches (`sweep_to_a_touch`), any other presses on
-    /// that as a limb does (`clash.rs`). Asked again as the substep ended, a fist that
+    /// it is outside what it is aimed at (`fist_outside`), and whether it can land (`cannot_land`).
+    /// One that is, and can, lands on that as it touches it (`sweep_to_a_touch`), and any other passes it, beside it as one sees it
+    /// from the side, until it is outside again. (Stopped by the head like a limb, a fist drawn back for a short punch, chest to chest,
+    /// caught on it and was sent back, 2027-01-02; and landing from inside it, punches hit that nobody saw come.) On the arms of one who
+    /// blocks it lands too, and presses on them as a limb does where it cannot (`clash.rs`). Asked again as the substep ended, a fist that
     /// came in with its side first, square to the way it pointed, was left to its
     /// knuckles at 89 degrees and landed on nothing at 91: neither rule stopped it, and
     /// at 8 m/s it was 5 or 6 cm inside the head two substeps on (2026-12-27).
@@ -1309,9 +1417,20 @@ impl World {
             let (hand, in_flight) = hand;
             let lands = |hand: &BoneSegment| in_flight && !self.cannot_land(hand, h);
             let can_land = self.bones.get(hand).is_some_and(lands);
-            let mover = self.bodies[body].mover.as_mut();
-            if let Some(strike) = mover.and_then(|mover| mover.strike.as_mut()) {
-                strike.can_land = can_land;
+            let Some(mut strike) =
+                (self.bodies[body].mover.as_ref()).and_then(|mover| mover.strike)
+            else {
+                continue;
+            };
+            strike.can_land = can_land;
+            if in_flight {
+                let (from, to, _) = self.knuckles_swept(&self.bones[hand], Vec2 { x: 1.0, y: 0.0 });
+                strike.came = self.swept_speed(subtract(to, from), h);
+                let knuckles = self.bones[hand].b;
+                strike.outside = self.fist_outside(body, &strike, knuckles);
+            }
+            if let Some(mover) = self.bodies[body].mover.as_mut() {
+                mover.strike = Some(strike);
             }
         }
     }
@@ -1340,21 +1459,19 @@ impl World {
 
     /// Whether body `body`'s arm `limb` is throwing a fighter's punch, out
     /// or back.
+    #[cfg(test)]
     pub(super) fn striking(&self, body: usize, limb: Limb) -> bool {
-        let Some(side) = side_of(limb) else {
-            return false;
-        };
-        self.bodies
-            .get(body)
+        let strike = (self.bodies.get(body))
             .and_then(|state| state.mover.as_ref())
-            .and_then(|mover| mover.strike.as_ref())
-            .is_some_and(|strike| strike.hand == side)
+            .and_then(|mover| mover.strike);
+        strike.is_some_and(|strike| side_of(limb) == Some(strike.hand))
     }
 
-    /// A fighter's punch, its arm pressed hard by the other fighter's limb
-    /// (`clash.rs`), turns back from where it got: its bone `bone` was met by
-    /// the other's bone `by`, as `measure`'s `value` crossed its `limit`,
-    /// which the journal keeps.
+    /// A fighter's punch, its bone `bone` pressed hard by the other fighter's bone `by`
+    /// (`clash.rs`), is over if that stopped its fist (`land_on_a_guard`), as `measure`'s `value`
+    /// crossed its `limit`, which the journal keeps. Pressed on elsewhere, its arm goes on past as far as it can, and its
+    /// fist lands on what it comes to: marked as over at the first touch of an elbow, as until 2027-01-02, its AI drove it on all
+    /// the same, past the guard and into the belly, and it hit nothing there.
     pub(super) fn block_punch(
         &mut self,
         bone: usize,
@@ -1365,7 +1482,7 @@ impl World {
     ) {
         let segment = self.bones[bone];
         let (body, limb) = (segment.body as usize, segment.limb);
-        if !self.striking(body, limb) {
+        if !self.land_on_a_guard(bone, by) {
             return;
         }
         self.turn_strike_back(body, limb);
@@ -1378,6 +1495,46 @@ impl World {
             value,
             limit,
         );
+    }
+
+    /// A fist on its way out, its hand's bone `hand`, that an arm of one who blocks, its bone `by`, stopped before it pointed the way
+    /// it went, and so could land on that arm by its knuckles (`cannot_land`), has hit it all the same, if it came as fast as one that lands:
+    /// it is told as a landed punch, and the arm feels it. Whether it did.
+    fn land_on_a_guard(&mut self, hand: usize, by: usize) -> bool {
+        let (fist, met) = (self.bones[hand], self.bones[by]);
+        let (body, on) = (fist.body as usize, met.body as usize);
+        let strike = (self.bodies[body].mover.as_ref()).and_then(|mover| mover.strike);
+        let on_its_way = |strike: &Strike| {
+            strike.going_out() && strike.landed.is_none() && strike.came > LANDING_SPEED
+        };
+        let (Some(strike), Some(side)) = (strike.filter(on_its_way), side_of(met.limb)) else {
+            return false;
+        };
+        if fist.part != BonePart::Hand || !self.of_a_guard(&met) {
+            return false;
+        }
+        let weight = tools::tool_mass_kg(ToolMode::Fist) * punch_weight(strike.hand);
+        // (What the two lose as they go on together, as `hurt_by_a_fist` has it.)
+        let arm = (self.bone_pieces.get(by).and_then(Option::as_ref))
+            .map_or(0.0, |piece| piece.mass * KG_PER_MASS);
+        let both = weight * arm / (weight + arm).max(EPSILON);
+        self.strike_arm(on, side, 0.5 * both * strike.came * strike.came);
+        self.landed_punches.push(LandedPunch {
+            by: body,
+            kind: punch_kind(strike.hand),
+            on,
+            struck: Struck::Arm,
+            speed: strike.came,
+            weight,
+            at: self.solver_progress.clamp(0.0, 1.0),
+        });
+        if let Some(mover) = self.bodies[body].mover.as_mut() {
+            if let Some(strike) = &mut mover.strike {
+                strike.land();
+            }
+            mover.coming_back[strike.hand.index()] = mover.strike;
+        }
+        true
     }
 
     /// A blow of `blow`, in the units of a bone's strength, landed by the

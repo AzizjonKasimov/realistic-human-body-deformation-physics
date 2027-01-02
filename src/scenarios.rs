@@ -480,7 +480,7 @@ pub(crate) fn walk_word(way: i8) -> &'static str {
     }
 }
 
-/// The move `part` of a gesture tells a fighter to make, if it is one: `jab`, `cross`, `punch` (with the arm he would take),
+/// The move `part` of a gesture tells a fighter to make, if it is one: `jab`, `cross`, `punch` (with the arm he would take), `body` (such a punch at his body),
 /// `kick`, `block=on` and `block=off`, `step=in`, and `step=out`, `walk=left`, `walk=right` and `walk=off`, the second fighter's with a 2 after the word; and `shove=60`, a shove of 60 N s on its trunk from
 /// outside, back toward its rear foot (negative, forward).
 pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
@@ -496,6 +496,7 @@ pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
         ("jab", None) => Move::Jab,
         ("cross", None) => Move::Cross,
         ("punch", None) => Move::Punch,
+        ("body", None) => Move::BodyPunch,
         ("kick", None) => Move::Kick,
         ("block", Some("on")) => Move::Block(true),
         ("block", Some("off")) => Move::Block(false),
@@ -574,6 +575,7 @@ impl fmt::Display for Gesture {
                         Move::Jab => write!(f, ":jab{who}")?,
                         Move::Cross => write!(f, ":cross{who}")?,
                         Move::Punch => write!(f, ":punch{who}")?,
+                        Move::BodyPunch => write!(f, ":body{who}")?,
                         Move::Kick => write!(f, ":kick{who}")?,
                         Move::Block(true) => write!(f, ":block{who}=on")?,
                         Move::Block(false) => write!(f, ":block{who}=off")?,

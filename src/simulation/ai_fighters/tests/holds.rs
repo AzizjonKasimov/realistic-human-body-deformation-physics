@@ -140,6 +140,21 @@ fn he_strikes_while_he_walks() {
             came.len(),
             blows.len()
         );
+        if std::env::var("RP_TELL").is_ok() {
+            for one in &tries {
+                let at: Vec<String> = one.went[0]
+                    .iter()
+                    .step_by(15)
+                    .map(|at| format!("{at:+.2}"))
+                    .collect();
+                println!(
+                    "    blows {:.2?}; he goes {}; fell {:?}",
+                    one.blows,
+                    at.join(" "),
+                    one.fell
+                );
+            }
+        }
         // (The next kick waits for the one before it to be over.)
         let least = if blow == Move::Kick { 0.6 } else { 0.9 };
         assert!(
@@ -277,6 +292,18 @@ fn print_held_keys() {
         println!(
             "{name}, held for 1.5 s: {} m by each quarter of a second; fell {fell} times",
             quarters.join(" ")
+        );
+    }
+    for (name, way) in [("in", 1), ("out", -1)] {
+        let apart = if way > 0 { 1.2 } else { 0.7 };
+        let tries = all_in_order(8, |index| holds(apart, 7 * index, way, 0.1, None, |_| None));
+        let sign = f64::from(way);
+        let went: Vec<String> = [14, 29, 44, 65]
+            .map(|step| format!("{:.2}", at(&tries, 0, step, sign)))
+            .to_vec();
+        println!(
+            "one tap {name}: {} m after 0.25, 0.5, 0.75 and 1.1 s",
+            went.join(" ")
         );
     }
     let kicks = |step: usize| (step % 40 == 0).then_some(Move::Kick);

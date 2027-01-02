@@ -120,6 +120,8 @@ pub(crate) const KICK_SEEN: usize = 1;
 /// And after it, in the same way, whether it is asked to block (`Clip::Block`,
 /// `fighter_env.BLOCK`).
 pub(crate) const BLOCK_SEEN: usize = 1;
+/// And last, whether the punch it makes is at the other's body (`Move::BodyPunch`, `fighter_env.AT_BODY`).
+pub(crate) const AT_BODY_SEEN: usize = 1;
 
 /// How far a step's key moves the place of the one AI's fighter, in body
 /// heights, back (30 cm) and in (44 cm: at 30, the user, 2026-12-21: "now step
@@ -129,6 +131,10 @@ pub(crate) const BLOCK_SEEN: usize = 1;
 pub(crate) const STEP_PLACE: f64 = 0.17;
 pub(crate) const STEP_IN_PLACE: f64 = 0.25;
 pub(crate) const PLACE_MOST: f64 = 0.30;
+/// How near the other's hips one step in takes a fighter, in body heights, where a cross still lands, unless it stands
+/// there, or nearer, already (within `PLACE_AT`): a second step, or a step's key held, goes on into him (`pair_env.PLACE_ROOM`).
+pub(crate) const PLACE_ROOM: f64 = 0.50;
+const PLACE_AT: f64 = 0.05;
 
 /// How near its place, in body heights, a fighter must stand for a step to
 /// end there, and how long after its key a step ends at the latest, in
@@ -149,13 +155,18 @@ pub(crate) fn stands_at(fighter: &Reading) -> f64 {
 /// `Materials::ai_keeps_place`: `place` (none: a fighter just begun, or down,
 /// is at its place) as the step's key that came since its last action moves it
 /// (`stepped`, whether in), from where the fighter stands, `at`, or beyond, and
-/// never more than `PLACE_MOST` off (`pair_env.PairPractice.keep_place`). How near the
-/// other stands does not matter: who walks on into him pushes him (the user, 2027-01-02: "I don't
-/// like that the fighters only come close to a certain distance and will not go beyond that").
-pub(crate) fn place_kept(place: Option<f64>, at: f64, stepped: Option<bool>) -> f64 {
+/// never more than `PLACE_MOST` off (`pair_env.PairPractice.keep_place`). One step in from farther off stops where
+/// its blows reach the other, `apart` ahead of it ([`PLACE_ROOM`]); from there nothing stops it: who steps or walks on into him
+/// pushes him (the user, 2027-01-02: "I don't like that the fighters only come close to a certain distance and will not go
+/// beyond that").
+pub(crate) fn place_kept(place: Option<f64>, at: f64, stepped: Option<bool>, apart: f64) -> f64 {
     let place = place.unwrap_or(at);
     let moved = match stepped {
-        Some(true) => place.max(at) + STEP_IN_PLACE,
+        Some(true) => {
+            let room = apart - PLACE_ROOM;
+            let most = if room > PLACE_AT { room } else { f64::INFINITY };
+            (place.max(at) + STEP_IN_PLACE).min(at + most)
+        }
         Some(false) => place.min(at) - STEP_PLACE,
         None => place,
     };

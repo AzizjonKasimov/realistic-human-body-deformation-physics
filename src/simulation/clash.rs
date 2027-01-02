@@ -307,11 +307,13 @@ impl World {
         if a.body == b.body {
             return Some("of one body");
         }
-        // A fist on its way out that can land is left to its knuckles, which land on
-        // what it meets.
+        // A fist on its way out is left to its knuckles, which land on what it is aimed at, or pass
+        // it; and where it can land, on an arm that blocks it.
         let fists = [self.punching_fist(first), self.punching_fist(second)];
-        let fist = if fists[0] { &a } else { &b };
-        if fists[0] != fists[1] && self.can_land(fist.body as usize, fist.limb) {
+        let (fist, met) = if fists[0] { (&a, &b) } else { (&b, &a) };
+        if fists[0] != fists[1]
+            && (!self.of_a_guard(met) || self.can_land(fist.body as usize, fist.limb))
+        {
             return Some("a fist on its way");
         }
         if self.kick_meets(&a, &b) || self.kick_meets(&b, &a) {
@@ -320,6 +322,10 @@ impl World {
         let landed = self.landed_arm_on_a_body(&a, &b);
         if landed && self.landed_arms_pass() {
             return Some("a landed arm");
+        }
+        // A fist that landed stays outside what it hit, whatever else of its arm lies across that.
+        if self.fist_at_its_target(first, second) || self.fist_at_its_target(second, first) {
+            return None;
         }
         // The neck and the chest are met by such an arm alone: skin on
         // skin stops the rest, but a fist that slid down off a chin sank

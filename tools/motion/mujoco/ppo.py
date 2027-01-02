@@ -601,11 +601,6 @@ def main():
                              "with --hit-cost the one kicked (pair_env.LOW_COST)")
     parser.add_argument("--up-pay", type=float, default=0.0,
                         help="what every action on its feet earns besides, so that with --hit-cost falling down is no way out (pair_env.UP_PAY)")
-    parser.add_argument("--guard-school", action="store_true",
-                        help="with --kicks and --init: a learner for the moments alone in which a kick of the other's comes at a fighter "
-                             "who strikes nothing himself (PairGpu.threatened), as --kick-school is for its kicks: the AI of --fighter, or "
-                             "--init, answers all the rest, and the fighter copies the two into one after it (lay_moves.py --guard). Its "
-                             "trial noise starts at --kick-noise, held for --held-kick-noise actions")
     parser.add_argument("--blocks", action="store_true",
                         help="the fighters block, a seventh key that is held: their arms stop what meets them then (pair_env.BLOCKS), on a "
                              "copy with a block's bits (build_model.py)")
@@ -617,16 +612,13 @@ def main():
     parser.add_argument("--walk-school", action="store_true",
                         help="learn to walk on alone, in, out and into the other, while a step's key is held: the AI of --init, or of --fighter, "
                              "answers all else (lay_moves.py --walker then teaches it)")
-    parser.add_argument("--pushed-school", action="store_true",
-                        help="learn to be walked into while he only stands, and to stay on his feet for it: the AI of --init, or of --fighter, "
-                             "answers all else (lay_moves.py --pushed then teaches it)")
     parser.add_argument("--guard-times", type=float, default=1.0, metavar="TIMES",
                         help="how many times fighter_env.GUARD_COST a hand off its guard costs: a walker paid for his speed let his sink")
     parser.add_argument("--walk-pay", type=float, default=0.0, metavar="PAY",
                         help="what an action of walking on at the speed asked pays (pair_env.WALK_PAY, WALK_SPEEDS)")
     parser.add_argument("--block-school", action="store_true",
-                        help="with --blocks and --init: a learner for the moments alone in which a fighter blocks, as --guard-school is for "
-                             "those of a kick coming: the AI of --fighter, or --init, answers all the rest, and the fighter copies the two into "
+                        help="with --blocks and --init: a learner for the moments alone in which a fighter blocks, as --kick-school is for "
+                             "its kicks: the AI of --fighter, or --init, answers all the rest, and the fighter copies the two into "
                              "one after it (lay_moves.py --blocker)")
     parser.add_argument("--fallen-school", action="store_true",
                         help="with --hit-the-fallen and --init: a learner for the moments alone in which the other is down and the fighter on "
@@ -780,9 +772,9 @@ def main():
     if args.noise_scale != 1.0:
         with torch.no_grad():
             actor.log_std += math.log(args.noise_scale)
-    # With `--kick-school`, `--guard-school` or `--block-school`, the AI that answers whatever the learner does not.
+    # With `--kick-school`, `--block-school` or another of them, the AI that answers whatever the learner does not.
     fighter = None
-    schools = args.kick_school + args.guard_school + args.block_school + args.fallen_school + args.walk_school + args.pushed_school
+    schools = args.kick_school + args.block_school + args.fallen_school + args.walk_school
     if schools:
         if (not (args.kicks and args.init) or schools > 1 or args.block_school and not args.blocks
                 or args.fallen_school and not args.hit_the_fallen):
@@ -808,16 +800,12 @@ def main():
 
     def learns(obs):
         """Which of the moments just seen the learner answers ((n, 1), bool): all, or with `--kick-school` those of a
-        kick, on its feet, with `--guard-school` those in which the other's comes, and with `--block-school` those in which
-        it blocks, and with `--fallen-school` those in which the other is down and it is not."""
+        kick, on its feet, with `--block-school` those in which it blocks, with `--fallen-school` those in which the other is
+        down and it is not, and with `--walk-school` those in which it is told to step."""
         if args.fallen_school:
             return copies.copies.over_him()[:, None]
-        if args.pushed_school:
-            return copies.copies.pushed_now()[:, None]
         if args.walk_school:
             return (obs[:, STEPS_SEEN] > 0.5).any(dim=1, keepdim=True) & ~is_down(obs)
-        if args.guard_school:
-            return copies.copies.threatened()[:, None]
         if args.block_school:
             return obs[:, BLOCK:BLOCK + 1] > 0.5
         return ((obs[:, KICK:KICK + 1] > 0.5) & ~is_down(obs)) if fighter is not None else torch.ones_like(obs[:, :1], dtype=torch.bool)
@@ -868,9 +856,6 @@ def main():
     if args.walk_school:
         # Everybody walks in and out, and strikes at nobody, but for one in five who stands there to be walked into.
         pair_env.HOLDER_STRIKES, pair_env.PLAYERS = False, np.array([pair_env.HOLDER] * 4 + [pair_env.IDLE])
-    if args.pushed_school:
-        # Half of them walk in on the other nearly all the time, and half only stand there.
-        pair_env.HOLDER_PUSHES, pair_env.PLAYERS = True, np.array([pair_env.HOLDER, pair_env.IDLE])
     if args.halfway is not None:
         pair_env.START_HALFWAY = args.halfway
     pair_env.FALLEN_NEAR = tuple(args.fallen_near or pair_env.FALLEN_NEAR)
@@ -1028,12 +1013,6 @@ def main():
                 spread = spread_of(obs, actor.log_std, down_log_std)
                 if fighter is not None:
                     its = learns(obs)
-                    if args.guard_school and args.held_kick_noise:
-                        # (By how long the other's kick is on its way, one try until it lands and another after.)
-                        into = torch.round(copies.copies.k_age.flip(1).reshape(-1) / ACTION_SECONDS)
-                        same = its[:, 0] & was_guarding & (into % args.held_kick_noise > 0.5)
-                        eps = torch.where(same[:, None] & kick_columns, held_guard, eps)
-                        held_guard, was_guarding = eps, its[:, 0]
                     if (args.block_school or args.fallen_school) and args.held_kick_noise:
                         # (One way of holding its arms, or of striking down, for so many actions, then another.)
                         blocked_for = torch.where(its[:, 0], blocked_for + 1, 0.0)

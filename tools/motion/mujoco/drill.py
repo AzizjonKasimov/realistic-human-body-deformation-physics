@@ -1,9 +1,10 @@
-"""Drills a fighter's kicks, or his punch, at a man who lies on the floor, paid by the harm they do alone, in the pairs' practice:
+"""Drills a fighter's blows, each kind by itself, paid by the harm they do alone, in the pairs' practice:
 
-    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\drill.py kick|kick_near|punch|back --fighter RUN\\policy.pt --out RUN2 [--rounds 40]
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\drill.py KIND --fighter RUN\\policy.pt --out RUN2 [--rounds 40]
         [--init RUN3\\drilled_kick.pt] [--folder COPY]
 
-One of the two lies on the floor, limp, as one knocked out does in the game; the other, moved by the AI of `--fighter`, is told to strike him
+`kick`, `kick_near`, `punch` (at his head) and `body_down` (at his body) are blows at a man on the floor.
+One of the two lies there, limp, as one knocked out does in the game; the other, moved by the AI of `--fighter`, is told to strike him
 again and again: each time he goes where that blow reaches him, and strikes (`pair_env.STRIKE_FROM`; a kick from farther off is `kick`, one
 from close by `kick_near`). The moments in which his strikes begin are kept. To what he answers while the strike goes out a little is added: so much at each joint, by how
 long ago it began and by how near he stands (`Added`), nothing at first. Each round 256 ways of changing that are tried, each from the same
@@ -23,6 +24,11 @@ place that he goes to first.
 
 `back` drills his step away from over such a man instead, paid as every step is, for standing where it was sent (`pair_env.place_share`,
 `PLACE_COST`): walked in on him he stands in a long stance, from which the steps back that he had took a second to begin.
+
+`body` and `body_close` drill his punch at the body of a man who stands there (the user, 2027-01-02: "I still want to be able to do body
+hits as well"), from where a punch reaches him and from nearer, chest to chest. Half of those who throw it walk on into him as they do. (A
+punch at his head needs none: aimed at it, and going through all else of him, the AI's own lands from every distance. Drilled chest to chest,
+as until that evening, it came twice as fast, 18 m/s, but he leapt up into it and fell over who it knocked out.)
 
 It prints round by round what the middle of its tries does. Writes `RUN2\\drilled_kick.pt` and so on, which `lay_moves.py --drilled
 RUN2` adds to the fighter's answers as it teaches them to his AI.
@@ -45,14 +51,18 @@ import pair_env as pe  # noqa: E402
 from ppo import CROSS_SEEN, JAB_SEEN, TRUNK_OUTS  # noqa: E402
 
 # What is drilled, and how far from his middle it is done, in body heights.
-KINDS = {"kick": pe.STRIKE_FROM[0][0], "kick_near": pe.STRIKE_FROM[0][1], "punch": pe.STRIKE_FROM[1][0], "back": 0.25}
+# (At one who stands there, `STANDS`, hip to hip; `body_close` no farther than `CLOSE`.)
+KINDS = {"kick": pe.STRIKE_FROM[0][0], "kick_near": pe.STRIKE_FROM[0][1], "punch": pe.STRIKE_FROM[1][0], "body_down": pe.STRIKE_FROM[1][0], "back": 0.25,
+         "body_close": 0.32, "body": 0.53}
+STANDS = {"body_close": (0.22, 0.26, 0.30, 0.34, 0.38, 0.42, 0.46), "body": (0.44, 0.47, 0.50, 0.53, 0.56, 0.59, 0.62)}
+CLOSE = 0.47
 # After how many actions from the key each part of what is added is there in full, one going over into the next; after the last it goes
 # within so many more. How near he stands, in body heights, is told by how far that is from where he goes to strike, in so much.
 TIMES, GOES, NEAR = (1, 7, 13, 19, 25), 7, 0.08
 # What is added to: the back, the legs and the trunk's turn, and in a punch the arms.
 ARMS = fe.ARM_PLACES[0] + fe.ARM_PLACES[1]
 BODY = [0, 1] + fe.LEG_PLACES + TRUNK_OUTS
-ADDED_TO = {"kick": BODY, "kick_near": BODY, "punch": BODY + ARMS, "back": BODY}
+ADDED_TO = {kind: BODY if kind.startswith("kick") or kind == "back" else BODY + ARMS for kind in KINDS}
 # An answer past this (before the tanh) is as good as it (`lay_moves.FARTHEST`).
 FARTHEST = 2.5
 
@@ -70,7 +80,7 @@ def parts_at(since: torch.Tensor) -> torch.Tensor:
 
 
 class Added:
-    """What a drill adds to a fighter's answers in a kick, or a punch, at one who lies on the floor."""
+    """What a drill adds to a fighter's answers in the blow that it drilled."""
 
     def __init__(self, kind: str, values: torch.Tensor):
         # By part, by whether how near he stands weighs it, and by joint.
@@ -113,7 +123,7 @@ def main() -> None:
     p.add_argument("--wide", type=float, default=0.9, help="how widely is tried at first (before the tanh)")
     p.add_argument("--follow", type=int, default=32, help="for how many actions a strike is followed")
     p.add_argument("--fall-cost", type=float, default=150.0, help="what it costs him to go down by then (a kick's 200 J earn 400)")
-    p.add_argument("--fist-toward", type=float, default=0.3, help="as ppo.py --fist-toward: what bringing the fist to his jaw earns, as a share of a knockout's pay")
+    p.add_argument("--fist-toward", type=float, default=0.3, help="as ppo.py --fist-toward: what bringing the fist to what it is aimed at earns, as a share of a knockout's pay")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -130,6 +140,10 @@ def main() -> None:
     pe.START_DOWN, pe.START_HALFWAY, pe.LIMP, pe.ONE_DOWN, pe.HIT_THE_FALLEN = 0.5, 0.0, 9.0, True, True
     pe.FALLEN_APART, pe.FIST_TOWARD_SHARE, pe.RISE_TRY_SECONDS = (-0.2, 1.0), args.fist_toward, 1e6
     pe.PLAYERS = pe.players_kicking(40)
+    close, at_body = args.kind in STANDS, args.kind.startswith("body")
+    if close:
+        pe.ONE_DOWN, pe.START_DOWN, pe.LIMP, pe.START_SPACINGS = False, 0.0, 0.0, STANDS[args.kind]
+        nearest_off, farthest_off = STANDS[args.kind][0] - 0.07, STANDS[args.kind][-1] + 0.01
     from pair_gpu import PairGpu
 
     saved = torch.load(args.fighter, map_location="cpu", weights_only=False)
@@ -138,7 +152,7 @@ def main() -> None:
     copies = PairGpu(args.folder or Path(saved["model_folder"]), W, args.seed, vary=True, pay="hard", nconmax=128)
     at, world = {name: i for i, name in enumerate(pe.INFO_NAMES)}, torch.arange(W, device=device)
     kicks, back, place = args.kind.startswith("kick"), args.kind == "back", KINDS[args.kind]
-    key = pe.KICK_KEY if kicks else pe.CROSS_KEY
+    key = pe.KICK_KEY if kicks else pe.BODY_KEY if at_body else pe.CROSS_KEY
     began = time.perf_counter()
     shape = (len(TIMES), 2, len(ADDED_TO[args.kind]))
     added = Added.read(args.init, device) if args.init else Added(args.kind, torch.zeros(shape, device=device))
@@ -147,23 +161,38 @@ def main() -> None:
         """Which of what he sees (a row each) are moments of such a strike of his, or step."""
         if back:
             return (mine[:, fe.MOVE + fe.RETREAT] > 0.5) & (mine[:, pe.DOWN_SEEN] < 0.5) & (mine[:, pe.OTHER_DOWN_SEEN] > 0.99)
-        strikes = mine[:, fe.KICK] > 0.5 if kicks else (mine[:, JAB_SEEN] > 0.5) | (mine[:, CROSS_SEEN] > 0.5)
+        strikes = mine[:, fe.KICK] > 0.5 if kicks else ((mine[:, JAB_SEEN] > 0.5) | (mine[:, CROSS_SEEN] > 0.5)) & ((mine[:, fe.AT_BODY] > 0.5) == at_body)
+        if close:
+            return strikes & (mine[:, pe.DOWN_SEEN] < 0.5) & (mine[:, pe.OTHER_DOWN_SEEN] < 0.99)
         return strikes & (mine[:, pe.DOWN_SEEN] < 0.5) & (mine[:, pe.OTHER_DOWN_SEEN] > 0.99)
+
+    def far_off(him: torch.Tensor) -> torch.Tensor:
+        """How far from him the other lies, or stands."""
+        if close:
+            hips = copies.t_xpos[:, copies.hips_site, 0]
+            return ((hips[:, 1] - hips[:, 0]) / copies.H).float()
+        return copies._to_his_middle(copies.t_xpos)[world, him].float()
 
     with torch.no_grad():
         pool, off_then, him_then, obs_then, away_then = [], [], [], [], []
         obs = copies.reset()
-        him = copies.floored[:, 0].long()
+        him = world % 2 if close else copies.floored[:, 0].long()
         row, since, from_there = 2 * world + him, torch.zeros(W, device=device), torch.zeros(W, device=device)
         # (For `back`: how near he walks before he turns to go, and for how long he goes.)
         nearest, leaves = 0.5 * torch.rand(W, device=device), torch.zeros(W, device=device)
         for t in range(110):
             copies.player[:] = pe.IDLE
-            copies.limp_left[world, 1 - him] = 9.0
-            off = copies._to_his_middle(copies.t_xpos)[world, him].float()
+            off = far_off(him)
+            if close:
+                # (Every other pair of them walks on into the other, and back out again from too near.)
+                walks = torch.where(off < nearest_off + 0.05, -1, torch.where(off > farthest_off - 0.05, 1, copies.held[world, him])) if args.kind == "body" else 1
+                copies.held[world, him] = torch.where(world % 4 < 2, walks, 0)
+            else:
+                copies.limp_left[world, 1 - him] = 9.0
             begins = copies.strikes_now()[row] & strikes(obs[row]) if not back else strikes(obs[row]) & (leaves == 1.0)
             # (Of a kick from the one place or the other, those that are drilled.)
             begins = begins & ((off - place).abs() <= (off - KINDS["kick" if args.kind == "kick_near" else "kick_near"]).abs()) if kicks else begins
+            begins = begins & (off > nearest_off) & (off < farthest_off) if close else begins
             since, from_there = torch.where(begins, 0.0, since + 1.0), torch.where(begins, off, from_there)
             # (Whether the other lies with his head away from him, as one does who was knocked back. Few lie the other way round in a fight.)
             hips, jaw = (copies.t_xpos[world, copies.upright[1 - him, end], 0] for end in range(2))
@@ -183,9 +212,11 @@ def main() -> None:
                 again = again & ((leaves > 0) | (off > nearest)) | (leaves == 1.0)
                 copies.walk_key[world, him] = torch.where(free & again, walks, copies.walk_key[world, him])
             else:
-                near = off - place < (0.12 if args.kind == "kick_near" else 0.45)
+                near = close | (off - place < (0.12 if args.kind == "kick_near" else 0.45))
                 copies.punch_key[world, him] = torch.where(free & near, key, copies.punch_key[world, him])
                 copies.walk_key[world, him] = torch.where(free & ~near & again, pe.IN_KEY, copies.walk_key[world, him])
+            # (What bringing the fist to what it is aimed at earns, as at one who lies there.)
+            copies.p_over |= close
             act = fighter(obs)
             act[row] = torch.where(strikes(obs[row])[:, None], added.over(act[row], since, from_there), act[row])
             obs, *_ = copies.step(engine_action(torch.tanh(act)))
@@ -198,19 +229,20 @@ def main() -> None:
         print(f"{size} moments after {time.perf_counter() - began:.0f} s", flush=True)
 
         def play(moment: torch.Tensor, values: torch.Tensor):
-            """Strikes from `moment` (a world each) with `values` added: what each earned, its joules, how far it turned his head, and whether he went
+            """Strikes from `moment` (a world each) with `values` added: what each earned, the joules in his body, how far it turned his head, and whether he went
             down."""
             for value, then in zip(copies.worlds_own(), pool):
                 value.copy_(then[moment])
             obs, him, off = obs_then[moment].reshape(2 * W, -1), him_then[moment], off_then[moment]
             row = 2 * world + him
-            copies.limp_left[world, 1 - him] = 9.0
+            copies.limp_left[world, 1 - him] = 0.0 if close else 9.0
             stood = copies._stands_at(copies.t_xpos)[world, him].clone()
             earned, joules, turned = (torch.zeros(W, device=device) for _ in range(3))
             fell = torch.zeros(W, dtype=torch.bool, device=device)
             for t in range(args.follow):
                 if back:
                     copies.walk_key[world, him] = torch.where(copies.walk_left[world, him] <= 0.9, pe.OUT_KEY, copies.walk_key[world, him])
+                copies.p_over |= close
                 act, mine = fighter(obs), obs[row]
                 with_it = added.over(act[row], torch.full((W,), t, device=device), off, values)
                 act[row] = torch.where(strikes(mine)[:, None], with_it, act[row])
@@ -221,7 +253,7 @@ def main() -> None:
                 fell |= down
                 drove = torch.where(copies.s["k_on"][world, him] > 0, copies.s["k_most"][world, him, 0], 0.0)
                 if not back:
-                    joules = torch.maximum(joules, torch.maximum(drove, info[:, at["kick_hit"]]))
+                    joules = torch.maximum(joules, torch.maximum(drove, torch.maximum(info[:, at["kick_hit"]], info[:, at["body_hit"]])))
                     turned = torch.maximum(turned, info[:, at["head_turn"]])
                 if back and t in (14, args.follow - 1):
                     # (How far back he is, in hundredths of his height, half a second on and at the end.)
@@ -244,13 +276,14 @@ def main() -> None:
                 which = judged[world % len(judged)]
                 earned, joules, turned, fell = play(which, mean.expand(W, *shape))
                 hits, does = turned > 0, []
-                for name, of in (("his head away from him", away_then[which]), ("toward him", ~away_then[which])):
+                there = (off_then[which] < place) if close else away_then[which]
+                for name, of in zip(("near", "farther") if args.kind == "body" else ("chest to chest", "nearly") if close else ("his head away from him", "toward him"), (there, ~there)):
                     if of.any() and back:
                         does.append(f"{name} ({100 * float(of.float().mean()):.0f}%): {float(joules[of].mean()) / 100:+.2f} back after half a second, "
                                     f"{float(turned[of].mean()) / 100:+.2f} after {args.follow / 30:.1f}")
                     elif of.any():
                         does.append(f"{name} ({100 * float(of.float().mean()):.0f}%): " + (
-                            f"{float(joules[of].mean()):.0f} J, {100 * float((joules[of] >= pe.BODY_FELT).float().mean()):.0f}% hurt" if kicks
+                            f"{float(joules[of].mean()):.0f} J, {100 * float((joules[of] >= pe.BODY_FELT).float().mean()):.0f}% hurt" if kicks or at_body
                             else f"{100 * float(hits[of].float().mean()):.0f}% on the head, turning it by {float(turned[of & hits].mean()) if (of & hits).any() else 0.0:.0f} rad/s"))
                 print(f"after {turn} rounds, {(time.perf_counter() - began) / 60:.1f} min, from moments never practised: earns {float(earned.mean()):.0f}; {'; '.join(does)}; "
                       f"he goes down in {100 * float(fell.float().mean()):.0f}%; tried {float(spread[:, 0].mean()):.2f} wide", flush=True)

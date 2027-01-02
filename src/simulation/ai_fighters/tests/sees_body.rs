@@ -13,13 +13,14 @@ fn part(name: &str) -> usize {
     4 * at.unwrap_or_else(|| panic!("no part called {name}"))
 }
 
-/// Two fighters in the middle of a fight, their AIs shown each other's body
+/// Two fighters in the middle of a fight, their AIs shown each other's body all the time
 /// and told of no place of their own, `steps` steps in: both walking in, then
 /// punching at each other, on their feet all the while: nobody goes out by a punch.
 fn fight(steps: usize) -> World {
     let mut world = fighters_at(0.6);
     world.materials.knockout_turn = f64::INFINITY;
     world.materials.ai_sees_body = true;
+    world.materials.ai_looks_to_strike = false;
     world.materials.ai_keeps_place = false;
     for step in 0..steps {
         let moves: &[(usize, Move)] = match step {
@@ -36,7 +37,7 @@ fn fight(steps: usize) -> World {
 
 /// What fighter `body`'s AI sees of itself and of the other's body: all it
 /// sees up to its last action, and the other's body after it (how far off its
-/// place it stands, and whether it kicks and whether it blocks, come last).
+/// place it stands, and whether it kicks, blocks, or punches at his body, come last).
 fn sees(world: &World, body: usize) -> (Vec<f64>, Vec<f64>) {
     let ai = world.bodies[body].ai.as_ref().expect("its AI");
     let (seen, base) = world.ai_senses(body, ai);
@@ -45,11 +46,15 @@ fn sees(world: &World, body: usize) -> (Vec<f64>, Vec<f64>) {
     let kick = place + 1;
     assert_eq!(
         seen.len(),
-        kick + one_ai::KICK_SEEN + one_ai::BLOCK_SEEN,
+        kick + one_ai::KICK_SEEN + one_ai::BLOCK_SEEN + one_ai::AT_BODY_SEEN,
         "how much it sees"
     );
     assert_eq!(seen[place], 0.0, "it has no place of its own");
-    assert_eq!(seen[kick..], [0.0, 0.0], "it does not kick, nor block");
+    assert_eq!(
+        seen[kick..],
+        [0.0; 3],
+        "it does not kick, nor block, nor punch at his body"
+    );
     let seen: Vec<f64> = seen.iter().map(|&value| f64::from(value)).collect();
     (seen[..base].to_vec(), seen[own..place].to_vec())
 }
@@ -110,7 +115,7 @@ fn an_ai_sees_the_whole_of_the_others_body() {
 }
 
 /// A step's key moves an AI's place back or in, from where its fighter stands,
-/// in no nearer the other than there is room, and the place then stays where
+/// in to where its blows reach the other, and from there on into him, and the place then stays where
 /// it is while the fighter moves (`Materials::ai_keeps_place`).
 #[test]
 fn a_steps_key_moves_an_ais_place() {
@@ -123,16 +128,17 @@ fn a_steps_key_moves_an_ais_place() {
                 .0
                 .iter()
                 .rev()
-                .nth(one_ai::KICK_SEEN + one_ai::BLOCK_SEEN)
+                .nth(one_ai::KICK_SEEN + one_ai::BLOCK_SEEN + one_ai::AT_BODY_SEEN)
                 .copied()
                 .expect("its place"),
         )
     };
     let at = |world: &World| one_ai::stands_at(&read_fighter(world, 0));
     for (spacing, made, wanted) in [
-        (0.9, Move::StepOut, -one_ai::STEP_PLACE),
-        (0.9, Move::StepIn, one_ai::STEP_IN_PLACE),
-        (0.55, Move::StepIn, 0.10),
+        (0.9, Move::StepOut, Some(-one_ai::STEP_PLACE)),
+        (0.9, Move::StepIn, Some(one_ai::STEP_IN_PLACE)),
+        (0.75, Move::StepIn, None),
+        (0.50, Move::StepIn, Some(one_ai::STEP_IN_PLACE)),
     ] {
         let mut world = fighters_at(spacing);
         world.materials.ai_sees_body = true;
@@ -140,10 +146,20 @@ fn a_steps_key_moves_an_ais_place() {
         for _ in 0..80 {
             step_world(&mut world, &[]);
         }
+        // (From where it stands by now, and not where it was built.)
+        world.bodies[0].ai.as_mut().expect("its AI").place = None;
+        for _ in 0..2 {
+            step_world(&mut world, &[]);
+        }
+        let before = place_off(&world);
         assert!(
-            place_off(&world).abs() < 0.03,
-            "at its place before any key"
+            before.abs() < 0.03,
+            "{before:.3} off its place before any key, from {spacing}"
         );
+        // (None: to where its blows reach the other, hip to hip.)
+        let hips = |body: usize| world.bones[fighter_of(&world, body).0.pelvis].b.x;
+        let apart = (hips(1) - hips(0)) / fighter_of(&world, 0).1.height;
+        let wanted = wanted.unwrap_or(apart - one_ai::PLACE_ROOM);
         // Until its next action, which takes the key, has begun: a key comes
         // after the AI's part of its own step, and an action takes two.
         step_world(&mut world, &[(0, made)]);
@@ -216,7 +232,12 @@ fn what_an_ai_saw_before_the_sight_comes_first() {
             let (with, without) = (senses(true), senses(false));
             assert_eq!(
                 with.len(),
-                without.len() + one_ai::BODY_SEEN + 1 + one_ai::KICK_SEEN + one_ai::BLOCK_SEEN
+                without.len()
+                    + one_ai::BODY_SEEN
+                    + 1
+                    + one_ai::KICK_SEEN
+                    + one_ai::BLOCK_SEEN
+                    + one_ai::AT_BODY_SEEN
             );
             let alike = with.iter().zip(&without);
             assert!(
