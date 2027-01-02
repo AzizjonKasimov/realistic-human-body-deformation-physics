@@ -82,7 +82,7 @@ def strikes_at(copies, his, strikers, what: str, blocks: bool, actions: int, hel
         add("hurt", (over & (landed > 0) & (hit >= pe.BODY_FELT)).sum())
         add("low", (over & (landed > 0) & (low >= 20.0)).sum())
         add("arms", torch.where(over, sum(arms), 0.0).sum())
-        felt = hit + pe.KICK_THROUGH * sum(arms)
+        felt = hit + (pe.KICK_THROUGH * sum(arms)).clamp(max=pe.KICK_THROUGH_MOST)
         add("felt", (over & (felt >= pe.BODY_FELT)).sum())
         add("hurts", torch.where(over, ((felt - pe.BODY_FELT) / (pe.BODY_FULL - pe.BODY_FELT)).clamp(0.0, 1.0), 0.0).sum())
         add("downs", (copies.floored[:, 0] & ~down).sum())

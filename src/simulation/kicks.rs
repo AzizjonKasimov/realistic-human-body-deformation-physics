@@ -520,7 +520,8 @@ impl World {
                 }
                 // What his arms stop of it goes on into the body behind them in part (`guard.rs`).
                 let by_his_arms = kick.arms_most[0] + kick.arms_most[1];
-                kick.felt = kick.most[0] + self.materials.kick_through_arms * by_his_arms;
+                let through = self.materials.kick_through_arms * by_his_arms;
+                kick.felt = kick.most[0] + through.min(self.materials.kick_through_most);
                 if kick.touched() {
                     self.strike_body(theirs.body, kick.felt, !touched);
                 }

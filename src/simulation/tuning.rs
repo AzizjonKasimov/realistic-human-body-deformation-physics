@@ -82,6 +82,7 @@ named_settings!(
     body_blow_felt,
     body_blow_full,
     kick_through_arms,
+    kick_through_most,
     neck_pin_room_mm,
     skull_pivot_raise_mm,
     neck_flesh_give,

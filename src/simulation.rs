@@ -554,8 +554,10 @@ pub struct Materials {
     pub body_blow_felt: f64,
     pub body_blow_full: f64,
     /// The share of what a kick drives into the arms of a side-view fighter who blocks it that goes
-    /// on into his belly and chest behind them, and hurts him there as a kick does (`guard.rs`).
+    /// on into his belly and chest behind them, and hurts him there as a kick does, and the most that
+    /// does, in joules (`guard.rs`).
     pub kick_through_arms: f64,
+    pub kick_through_most: f64,
     /// How far each of the two neck joints of a fighter on a skeleton solved
     /// whole gives along the neck before it stops, either way, in millimetres
     /// (0: the 50 the practice's copy gives it, `PIN_ROOM` of `build_model.py`,
@@ -864,6 +866,7 @@ impl Default for Materials {
             body_blow_felt: winded::FELT_JOULES,
             body_blow_full: winded::FULL_JOULES,
             kick_through_arms: guard::KICK_THROUGH,
+            kick_through_most: guard::KICK_THROUGH_MOST,
             neck_pin_room_mm: 0.0,
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,

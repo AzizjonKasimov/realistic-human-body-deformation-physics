@@ -36,12 +36,17 @@ const RECOVERS: f64 = 6.0;
 const LEAST: f64 = 0.15;
 
 /// The share of the energy a kick drives into arms that block it which goes on into the trunk behind
-/// them (`Materials::kick_through_arms`, `pair_env.KICK_THROUGH`). An estimate, for nobody has measured
-/// how much of a kick gets through a guard (searched on 2027-01-02). The AI's hard kick comes at 14.6 m/s
-/// with 4.6 kg behind it and drives about 200 J into a belly with no arms before it, and 230 into arms that
-/// stop it, as a foot does that takes 4 kg along; the two go on at 7.8 m/s, and by the same reckoning
-/// drive 70 J into the belly behind: a third of what the arms took.
-pub(super) const KICK_THROUGH: f64 = 1.0 / 3.0;
+/// them, and the most that does, in joules (`Materials::kick_through_arms`, `kick_through_most`;
+/// `pair_env.KICK_THROUGH`). The game's own numbers, for nobody has measured how much of a kick gets
+/// through a guard (searched on 2027-01-02); a foot with 4.6 kg behind it that drove 200 J into a bare
+/// belly would bring 70 to 110 to one behind two forearms that lie on it, by the weight it takes along. So
+/// the hard kicks are felt through a block, from 60 J on, the weak ones are not, and none hurts him much by
+/// that alone. At a half, a block saved him nothing from a kick thrown from too near, as many of the game's
+/// are: the arms meet a foot where it is fastest, and take more from it than his belly would have (129 J,
+/// and 74). And an arm that swings at a foot meets it faster than the foot comes: of 377 blocked kicks 25 drove 300 J or
+/// more into the arms, and up to 918, which no kick brings, hence the most.
+pub(super) const KICK_THROUGH: f64 = 0.4;
+pub(super) const KICK_THROUGH_MOST: f64 = 90.0;
 
 /// What a fighter's arms have left of their strength after what they stopped, the lead one's
 /// first: 1, all of it, down toward 0, the least.

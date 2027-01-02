@@ -1,5 +1,5 @@
 //! What a guard is worth (`guard.rs`): punches, kicks, or both by turns, hammered at a fighter who
-//! only stands, at one who blocks, and at one who does as random keys tell him (`cargo test --release
+//! only stands, at one who takes kicks as they come, at one who blocks, and at one who does as random keys tell him (`cargo test --release
 //! --lib print_ai_blocks -- --ignored --nocapture`, `RP_AIS=RUN\ais`, `RP_FIGHTS` of each, 16 as built,
 //! `RP_SECONDS` long, 8; `RP_ONLY=kicks` for one kind of blows, and `RP_EACH=1` for a line on each kick
 //! too). The practice's `block_check.py` asks the same of its copy.
@@ -72,6 +72,7 @@ fn hammered(what: usize, meanwhile: Meanwhile, seed: usize, seconds: usize) -> G
     let each = std::env::var("RP_EACH").is_ok();
     let mut his_keys = RandomMoves::new(seed as u64 + 1);
     let mut world = fighters_at(0.60 + 0.02 * (seed % 8) as f64);
+    world.overlook_kicks(1, meanwhile == Meanwhile::Takes);
     let height = crate::world_frame().height;
     let mut out = Guarded::default();
     let mut blows = 0usize;
@@ -238,7 +239,7 @@ fn ten_kicks(blocks: bool) -> Vec<Done> {
 /// kicks to have some effect even with a block, but block still should help to some extent"): each of ten
 /// hard kicks at fresh arms leaves them weaker, the hardest of them are felt in the belly behind, and
 /// together they hurt less than a third as much as ten that nothing stops, and put him down less than
-/// half as often (1 of 10, and 6 of 10, as it was written).
+/// half as often (none of 10, and 6 of 10, as it was written).
 #[test]
 fn a_kick_is_felt_through_a_block_and_hurts_far_less() {
     let (blocked, clean) = (ten_kicks(true), ten_kicks(false));

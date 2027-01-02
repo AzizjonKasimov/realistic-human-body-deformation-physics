@@ -2229,7 +2229,7 @@ class PairGpu:
     def _kicks_felt(self) -> torch.Tensor:
         """`pair_env.Kick.felt` of each fighter's kick."""
         most = self.s["k_most"]
-        return most[..., 0] + pe.KICK_THROUGH * most[..., 2:].sum(-1)
+        return most[..., 0] + (pe.KICK_THROUGH * most[..., 2:].sum(-1)).clamp(max=pe.KICK_THROUGH_MOST)
 
     def _blow_hurts(self) -> torch.Tensor:
         """`pair_env.blow_hurts` of each kick to each body."""

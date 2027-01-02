@@ -3,9 +3,11 @@
 //! 2027-01-01, and `RP_TRIES=4` plays a quarter of them).
 //!
 //! From each of `SPACINGS` the left fighter is told one kick, at a fighter who stands
-//! still, at one who blocks (`guard.rs`) and at one who does as random keys tell him
-//! (`RandomMoves`), `RP_TRIES` times each (16), each a few steps later than the last; the
-//! 2.2 s after are watched.
+//! still and gets out of its way by himself, at one who takes it as it comes, as the game's
+//! dummy does (`World::overlook_kicks`), at one who blocks (`guard.rs`) and at one who does
+//! as random keys tell him (`RandomMoves`), `RP_TRIES` times each (16), each a few steps
+//! later than the last; the 2.2 s after are watched. `RP_AT=takes,blocks` kicks at those
+//! alone.
 
 use super::landings::segments_apart;
 use super::*;
@@ -18,23 +20,30 @@ use crate::simulation::side_fights::RandomMoves;
 /// kick, and too far for a kick to reach.
 const SPACINGS: [f64; 6] = [0.50, 0.55, 0.60, 0.65, 0.70, 0.90];
 
-/// What the one who is kicked does meanwhile: nothing, or he has held the block's key for
-/// `RAISED` steps, or he does as random keys tell him.
+/// What the one who is kicked does meanwhile: nothing, and he gets out of a kick's way, or
+/// takes it as it comes; or he has held the block's key for `RAISED` steps, or does as random
+/// keys tell him.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Meanwhile {
     Stands,
+    Takes,
     Blocks,
     Fights,
 }
 
-pub(super) const MEANWHILE: [Meanwhile; 3] =
-    [Meanwhile::Stands, Meanwhile::Blocks, Meanwhile::Fights];
+pub(super) const MEANWHILE: [Meanwhile; 4] = [
+    Meanwhile::Stands,
+    Meanwhile::Takes,
+    Meanwhile::Blocks,
+    Meanwhile::Fights,
+];
 const RAISED: usize = 40;
 
 impl Meanwhile {
     pub(super) fn told(self) -> &'static str {
         match self {
             Meanwhile::Stands => "stands",
+            Meanwhile::Takes => "takes them",
             Meanwhile::Blocks => "blocks",
             Meanwhile::Fights => "fights",
         }
@@ -98,6 +107,7 @@ fn torn_fibres(world: &World) -> Vec<usize> {
 
 fn kick_once(spacing: f64, meanwhile: Meanwhile, seed: usize) -> Kicked {
     let mut world = fighters_at(spacing);
+    world.overlook_kicks(1, meanwhile == Meanwhile::Takes);
     let mut keys = RandomMoves::new(seed as u64 + 1);
     let told = 66 + 5 * seed;
     let mut out = Kicked::default();
@@ -183,8 +193,17 @@ fn print_ai_kicks() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(16usize);
+    let asked = std::env::var("RP_AT").ok();
+    let wanted = |meanwhile: &Meanwhile| {
+        (asked.as_deref()).is_none_or(|asked| {
+            asked
+                .split(',')
+                .any(|name| meanwhile.told().starts_with(name))
+        })
+    };
+    let kinds: Vec<Meanwhile> = MEANWHILE.into_iter().filter(wanted).collect();
     let plays: Vec<(usize, Meanwhile, usize)> = (0..SPACINGS.len())
-        .flat_map(|at| MEANWHILE.map(|meanwhile| (at, meanwhile)))
+        .flat_map(|at| kinds.iter().map(move |&meanwhile| (at, meanwhile)))
         .flat_map(|(at, meanwhile)| (0..tries).map(move |seed| (at, meanwhile, seed)))
         .collect();
     let kicks = all_in_order(plays.len(), |index| {
@@ -241,10 +260,15 @@ fn print_ai_kicks() {
     };
     println!("{} kicks of the left fighter:", plays.len());
     for (at, spacing) in SPACINGS.iter().enumerate() {
-        line(format!("from {spacing:.2}"), &|index| plays[index].0 == at);
+        for &meanwhile in &kinds {
+            line(
+                format!("from {spacing:.2}, {}", meanwhile.told()),
+                &|index| plays[index].0 == at && plays[index].1 == meanwhile,
+            );
+        }
     }
     let near = |index: usize| SPACINGS[plays[index].0] < 0.75;
-    for meanwhile in MEANWHILE {
+    for &meanwhile in &kinds {
         let all: Vec<&Kicked> = (0..plays.len())
             .filter(|&index| near(index) && plays[index].1 == meanwhile)
             .map(|index| &kicks[index])
@@ -264,7 +288,7 @@ fn print_ai_kicks() {
             of(&|kick| kick.kicker_fell && !kick.knocked_out && kick.struck == 0),
         );
     }
-    for meanwhile in MEANWHILE {
+    for &meanwhile in &kinds {
         line(format!("at one who {}", meanwhile.told()), &|index| {
             near(index) && plays[index].1 == meanwhile
         });

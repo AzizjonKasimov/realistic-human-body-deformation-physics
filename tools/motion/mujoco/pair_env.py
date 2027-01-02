@@ -119,10 +119,10 @@ BLOCK_HELD = np.array([0.5, 3.0, 1.0, 2.0, 0.7, 2.5, 1.4, 0.9, 1.7, 1.2])
 # hurt by blocking is known (Gesslein et al. 2021, doi:10.1177/2325967120973996), how much strength a blow costs them is not.
 ARM_FULL, ARM_RECOVERS, ARM_LEAST = 200.0, 6.0, 0.15
 # And a kick is felt through them (the user, 2027-01-02: "I want kicks to have some effect even with a block, but block still
-# should help to some extent"): this share of what they stop of it goes on into the belly and the chest they lie on, and hurts
-# him, and costs and earns, as a kick there does (the engine's `guard::KICK_THROUGH`, which says why so much). A kick has
-# touched him once it has landed, or has driven more than `KICK_TOUCHES` joules into them.
-KICK_THROUGH, KICK_TOUCHES = 1.0 / 3.0, 1.0
+# should help to some extent"): this share of what they stop of it, and no more than so many joules, goes on into the belly and
+# the chest they lie on, and hurts him, and costs and earns, as a kick there does (the engine's `guard::KICK_THROUGH`, which
+# says why so much). A kick has touched him once it has landed, or has driven more than `KICK_TOUCHES` joules into them.
+KICK_THROUGH, KICK_THROUGH_MOST, KICK_TOUCHES = 0.4, 90.0, 1.0
 # Whether the AI picks the arm of each punch itself (`ppo.py --one-punch`; the user, 2027-01-01: "merge jab and cross buttons and
 # just allow AIs to punch with whichever arm is convenient at the moment"), by the last number of what it
 # does (`fighter_env.ARM`) as a punch's key takes effect, whichever of the two keys it was.
@@ -812,7 +812,7 @@ class Kick:
     @property
     def felt(self) -> float:
         """What of it all his belly and chest feel, in joules: the hit, and what goes on through his arms (`KICK_THROUGH`)."""
-        return self.hit + KICK_THROUGH * float(self.arms_most.sum())
+        return self.hit + min(KICK_THROUGH * float(self.arms_most.sum()), KICK_THROUGH_MOST)
 
 
 class HeadKick:
