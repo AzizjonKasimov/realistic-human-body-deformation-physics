@@ -77,6 +77,8 @@ const PASSING_DEPTH: f64 = 0.75;
 /// How far off what it is aimed at a fist's knuckles are once it is outside that, in metres: a fist's reach past them
 /// (`World::fist_outside`; `pair_env.FIST_REACH`).
 const FIST_CLEAR_METRES: f64 = 0.022;
+/// And how much deeper than a head's flesh is thick on average its skin may lie where a fist comes at it, in metres.
+const SKIN_DEEPER_METRES: f64 = 0.03;
 
 /// What a punch is aimed at. It goes through all else of him, past it as one sees it from the side, but for the arms of one who
 /// blocks (the user, 2027-01-02: "if they're aiming for the head, then they can go through other body parts and then just like hit
@@ -779,7 +781,8 @@ impl World {
 
     /// Whether the fist of fighter `body`'s punch `strike` on its way out is outside what it is aimed at, its knuckles at `knuckles`:
     /// once they are a fist's reach ([`FIST_CLEAR_METRES`]) clear of it, and until they lie in it and can land on nothing. (One that can
-    /// land does so where the two skins are seen to touch, a little deeper than the flesh is thick on average.)
+    /// land does so where the two skins are seen to touch, a little deeper than the flesh is thick on average; one that is
+    /// more than [`SKIN_DEEPER_METRES`] deeper in the head came in through the neck, and would touch the face from inside.)
     fn fist_outside(&self, body: usize, strike: &Strike, knuckles: Vec2) -> bool {
         let off = (self.bones.iter().enumerate())
             .filter(|(index, bone)| bone.body as usize != body && self.hits(strike.at, *index))
@@ -789,8 +792,14 @@ impl World {
                 near.distance - clash::flesh_toward(bone, out)
             })
             .fold(f64::INFINITY, f64::min);
-        let clear = FIST_CLEAR_METRES * 1000.0 / self.mm_per_px();
-        off > clear || strike.outside && (strike.can_land || off >= 0.0)
+        let px = |metres: f64| metres * 1000.0 / self.mm_per_px();
+        let least = match strike.at {
+            _ if !strike.can_land => 0.0,
+            Target::Head => -px(SKIN_DEEPER_METRES),
+            // (A belly's flesh is as thick as it is wide, and nothing leads into it but his skin.)
+            Target::Body => f64::NEG_INFINITY,
+        };
+        off > px(FIST_CLEAR_METRES) || strike.outside && off >= least
     }
 
     /// Whether bone `index` is a whole bone of a fighter's skull, or of his back, as a punch at `at` hits it.

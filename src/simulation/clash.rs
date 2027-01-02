@@ -880,13 +880,12 @@ mod tests {
         })
     }
 
-    /// A fist that comes at a face lands on it or presses on it, whichever way it points
-    /// and however its hand turns meanwhile: one of the two, never neither. Asked as the
-    /// substep began and again as it ended, a fist that came with its side first was to
-    /// land by the first answer and to press by the second, so nothing stopped it, and at
-    /// 8 m/s it was 5 or 6 cm inside the head two substeps on (2026-12-27).
+    /// A fist that comes at the face it is aimed at the way it points lands on it, and one that comes with its side first goes on
+    /// past it, beside it as one sees it from the side, and presses on nothing (`mover::Target`): by what it is as the substep begins,
+    /// however its hand turns meanwhile. Asked again as the substep ended, a fist was to land by the first answer and not by the
+    /// second (2026-12-27).
     #[test]
-    fn a_fist_at_a_face_lands_or_presses() {
+    fn a_fist_at_a_face_lands_or_passes() {
         for off in [0.0, 60.0, 85.0, 88.0, 92.0, 95.0, 120.0, 180.0] {
             for turns in [-5.0, 0.0, 5.0] {
                 let (mut world, hand, skull, h) = fist_on_a_face(6.0, off);
@@ -899,11 +898,11 @@ mod tests {
                 world.stop_fists_at_the_skin(h);
                 world.land_strikes(h, 0.25);
                 let landed = !world.fist_in_flight(0, limb);
-                assert!(
-                    pressed != landed,
-                    "a fist {off} degrees off the way it points, its hand turning by {turns}: pressed {pressed}, landed {landed}"
+                let case = format!(
+                    "a fist {off} degrees off the way it points, its hand turning by {turns}"
                 );
-                assert_eq!(landed, off < 90.0, "{off} degrees off the way it points");
+                assert!(!pressed, "{case}, presses");
+                assert_eq!(landed, off < 90.0, "{case}: whether it landed");
             }
         }
     }
@@ -987,25 +986,32 @@ mod tests {
     }
 
     /// A fist on its way out that goes too slowly to land, or not the way it
-    /// points, presses on the face it touches as any limb does, bone on bone,
-    /// and dents nothing; one going fast enough lands, and leaves the bones
-    /// alone. Left to its knuckles, a
-    /// slow fist's bones passed the skull's while its knuckles pressed the
-    /// skin in again on every substep, until the skull showed through it.
+    /// points, passes the face it is at, and dents nothing; one going fast enough lands. But on an arm of one
+    /// who blocks the first presses as any limb does, bone on bone: nothing else stops a punch.
     #[test]
-    fn a_fist_that_cannot_land_presses_on_the_skull() {
-        for (speed, meets, dents, lands) in [
-            (1.0, true, false, false),
-            (-6.0, true, false, false),
-            (6.0, false, true, true),
-        ] {
+    fn a_fist_that_cannot_land_passes_a_head_and_presses_on_a_guard() {
+        for (speed, dents, lands) in [(1.0, false, false), (-6.0, false, false), (6.0, true, true)]
+        {
             let (mut world, hand, skull, h) = fist_on_a_face(speed, 0.0);
             let case = format!("a fist at {speed} m/s");
             let limb = world.bones[hand].limb;
             assert!(world.fist_in_flight(0, limb), "{case}: not on its way out");
             world.measure_clashes(h);
             let met = clash_between(&world, hand, skull);
-            assert_eq!(met, meets, "{case}: whether its bones meet the skull's");
+            assert!(!met, "{case}: its bones meet the skull's");
+            let mut guarded = world.clone();
+            guarded.set_guard(1, true);
+            guarded.passing_parts.clear();
+            let arm = guarded.bodies[1]
+                .fighter
+                .as_ref()
+                .expect("a fighter")
+                .forearms[0];
+            let stops = guarded.pass_each_other(hand, arm).is_none();
+            assert_eq!(
+                stops, !lands,
+                "{case}: whether it presses on an arm that blocks"
+            );
             let before: Vec<Vec2> = world.points.iter().map(|point| point.position).collect();
             world.stop_fists_at_the_skin(h);
             world.land_strikes(h, 0.25);

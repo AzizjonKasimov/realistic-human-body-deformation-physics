@@ -275,6 +275,7 @@ fn print_landings_seen() {
                 let mut world = fighters();
                 let dt = world.materials.fixed_dt;
                 let mut moves = RandomMoves::new(seed);
+                let mut punches = 0;
                 // Landings still being watched: what is known so far, the
                 // hand, the struck body, and the frames left.
                 let mut watching: Vec<(Seen, usize, usize, usize)> = Vec::new();
@@ -290,6 +291,11 @@ fn print_landings_seen() {
                     let mut input = InputState::default();
                     for (body, made) in moves.next_step().into_iter().enumerate() {
                         if let Some(made) = made {
+                            // (Every third punch is at the body, which the random keys do not know.)
+                            let punch = matches!(made, Move::Jab | Move::Cross);
+                            punches += usize::from(punch);
+                            let low = punch && punches % 3 == 0;
+                            let made = if low { Move::BodyPunch } else { made };
                             input.moves[body] = Some((body, made));
                         }
                     }

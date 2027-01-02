@@ -617,7 +617,9 @@ impl World {
             struck,
             speed,
             weight: 1.0 / (foot.gives(sole, place, [one.fighters[f].facing, 0.0])).max(EPSILON),
-            at: self.solver_progress - share,
+            // (A hair into the step, if it is the first substep's: on the very line between two, a game showed it slowly in one and
+            // had it heard in the other.)
+            at: (self.solver_progress - share).max(1.0e-3),
         };
         self.landed_punches.push(landed);
         // The step's frame shows the foot as it touches him, as it does a fist

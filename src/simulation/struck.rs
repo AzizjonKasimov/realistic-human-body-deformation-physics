@@ -76,10 +76,13 @@ fn strike(scenario: &Scenario) -> Told {
     };
     let mut world = create_lone_boxer(scenario.materials());
     let dt = world.materials.fixed_dt;
-    let frame = crate::world_frame();
+    let mut frame = crate::world_frame();
     for step in 0..STANDS {
         world.step(dt, &scenario.input(step, dt, frame), SCENARIO_WIDTH);
     }
+    // (From his crown where he stands now: his AI may stand lower than he was built, and a blow at his head went over it.)
+    let crown = world.points.iter().map(|point| point.position.y);
+    frame.origin.y = crown.fold(f64::INFINITY, f64::min);
     let mut stands = world.clone();
     for step in STANDS..scenario.frames() {
         stands.step(dt, &scenario.input(step, dt, frame), SCENARIO_WIDTH);
@@ -161,6 +164,7 @@ fn he_gets_what_a_tool_loses() {
         let blow = format!("the {tool} {down} down, from the front {front}");
         assert!(told.lost.abs() > 20.0, "{blow}, lost {:.1}", told.lost);
         let share = told.got / told.lost;
+        println!("{blow}: lost {:.1} N s, he got {share:.3} of it; besides the tool gave him, in N s: {:.1?}", told.lost, told.astray);
         assert!(
             (share - 1.0).abs() < 0.05,
             "{blow}: he got {share:.2} of it"
