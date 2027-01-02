@@ -343,7 +343,7 @@ pub struct InputState {
 /// How many moves side-view fighters can be told on one step
 /// ([`InputState::moves`]): each of two fighters his block, a step and a blow, as a
 /// player pressing keys at once can tell its fighter.
-pub const MOVES_A_STEP: usize = 6;
+pub const MOVES_A_STEP: usize = 8;
 
 impl Default for InputState {
     fn default() -> Self {
@@ -512,6 +512,15 @@ pub struct Materials {
     /// back instead. Off as built, for the AIs that did not learn with it; in
     /// the `settings.txt` of those that did (`export_to_engine.py`).
     pub ai_keeps_place: bool,
+    /// Whether the one AI sees the other fighter only while its own strikes, blocks or is down on the
+    /// floor, and at any other time a man in his stance a step ahead, whatever the other does
+    /// (`one_ai::NOBODY`, `World::looks`): what its player does not press it does not do. An AI that sees
+    /// every blow come, and has learned what they cost, leans away from them and stops short of who
+    /// throws them while its player holds the key to walk in (the user, 2027-01-02: "I don't want the
+    /// fighters to be afraid to do something because of the consequences. I want to be on the wheel and I
+    /// want to face the concequences, They just need to do what I click them"). Off as built, for the AIs
+    /// that learned to see him all the time.
+    pub ai_looks_to_strike: bool,
     /// How long each muscle of a side-view fighter the AI moves takes to change how
     /// hard it pulls by its whole strength, building up or letting go, in seconds
     /// (`JointDrive::rise`, as the neck's and head's take `NECK_RISE_SECONDS`, which
@@ -854,6 +863,7 @@ impl Default for Materials {
             ai_present_speeds: false,
             ai_sees_body: false,
             ai_keeps_place: false,
+            ai_looks_to_strike: false,
             muscle_rise: 0.0,
             knockout_turn: knockout::KNOCKOUT_TURN,
             knockout_spin: knockout::KNOCKOUT_SPIN,
@@ -2334,6 +2344,9 @@ pub struct World {
     /// a body and a sheet of its flesh, the lower body's first
     /// (`World::note_passing_parts`).
     passing_parts: Vec<[(u8, u8); 2]>,
+    /// Whether all of each fighter passes all of the other, but for what strikes: while one of them is
+    /// down, and until they are clear of each other again (`World::note_passing_parts`).
+    passing_through: bool,
     /// Which points belonged to flesh at the start of this step (see
     /// [`World::flesh_points`]); flesh torn away is not there to touch.
     flesh: Vec<bool>,
@@ -2540,6 +2553,7 @@ impl World {
             touches_traced: Vec::new(),
             landed_punches: Vec::new(),
             passing_parts: Vec::new(),
+            passing_through: false,
             flesh: Vec::new(),
             body_height: blood::STANDARD_BODY_HEIGHT,
             pending_cuts: Vec::new(),

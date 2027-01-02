@@ -56,13 +56,11 @@ pub struct BodyState {
     /// Whether a blow has cracked its skull, if a side-view fighter
     /// (`World::crack_skull`).
     pub(super) skull_cracked: bool,
-    /// Where each part of the fighter a lone one boxes stands, in its own
-    /// frame (`fighter::create_lone_boxer`): nobody is there.
-    pub(super) shadow: Option<super::one_ai::BodyPlaces>,
-    /// Whether its AI sees none of the other fighter's kicks (`World::overlook_kicks`), and
-    /// where the other stood, in its own frame, when it last was not kicking.
-    pub(super) overlooks_kicks: bool,
-    pub(super) other_stood: Option<super::one_ai::BodyPlaces>,
+    /// Whether its AI, with nobody in front of it, sees somebody stand there all the same
+    /// (`one_ai::NOBODY`, `fighter::create_lone_boxer`).
+    pub(super) shadow: bool,
+    /// Whether its AI sees the other fighter as he is now (`World::looks`).
+    pub(super) looks: bool,
 }
 
 impl BodyState {
@@ -82,9 +80,8 @@ impl BodyState {
             winded: Default::default(),
             arms: Default::default(),
             skull_cracked: false,
-            shadow: None,
-            overlooks_kicks: false,
-            other_stood: None,
+            shadow: false,
+            looks: true,
         }
     }
 }

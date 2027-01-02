@@ -130,7 +130,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
             "on_feet", "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_worst_after", "k_landed_after", "since_kick",
             "since_kicked", "kick_hurts", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole", "down_whole",
             "left_whole", "hurting", "block_left", "guards", "arms_left", "k_arms_felt", "passing", "limp_left",
-            "near_him", "leaves", "holds", "aims", "settled", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back", "k_touched",
+            "held", "held_for", "walks_on", "stood_at", "near_him", "leaves", "holds", "aims", "settled", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back", "k_touched",
             "k_touched_after")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
@@ -151,7 +151,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 torch_state["limp_left"][w, k] = side.limp_left
                 torch_state["near_him"][w, k] = side.near_him
                 torch_state["leaves"][w, k] = side.leaves
-                for name in ("holds", "aims", "settled"):
+                for name in ("holds", "aims", "settled", "held", "held_for", "walks_on", "stood_at"):
                     torch_state[name][w, k] = getattr(side, name)
                 for name in ("knock_in", "knock_limp", "knock_back"):
                     torch_state[name][w, k] = getattr(side, name)

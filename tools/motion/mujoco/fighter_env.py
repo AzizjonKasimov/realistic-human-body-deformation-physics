@@ -78,6 +78,14 @@ FIGHT = 60  # what it sees of the fight, before its own last action
 # many numbers an AI from before it saw them takes (`ppo.load_actor` widens it).
 BODY_PARTS = ["hips", "waist", "neck", "jaw", "crown", "lead shoulder", "rear shoulder", "lead elbow", "rear elbow",
               "lead fist", "rear fist", "lead knee", "rear knee", "lead heel", "rear heel", "lead ball", "rear ball"]
+# What an AI sees that does not look at the other fighter (`PairPractice.looks`): a man in his stance, his hips 0.8
+# body heights ahead of its own, standing still; each of `BODY_PARTS`, forward of its hips and up from the floor (the
+# engine's `one_ai::NOBODY`).
+NOBODY = np.array([
+    [0.8000, 0.5072], [0.8208, 0.6689], [0.7855, 0.7976], [0.7477, 0.8647], [0.7295, 0.9368], [0.7130, 0.7776],
+    [0.7963, 0.7945], [0.5955, 0.6335], [0.7137, 0.6279], [0.5566, 0.7974], [0.6393, 0.7791], [0.6658, 0.2814],
+    [0.8861, 0.2694], [0.7050, 0.0327], [1.0390, 0.0683], [0.6190, 0.0131], [0.9701, 0.0133]])
+JAW_PART = BODY_PARTS.index("jaw")
 BODY = FIGHT + SEEN_ACT
 PLACE = BODY + 4 * len(BODY_PARTS)
 # Whether it is asked for a kick (`Kick`): last, where an AI from before its kick, which has

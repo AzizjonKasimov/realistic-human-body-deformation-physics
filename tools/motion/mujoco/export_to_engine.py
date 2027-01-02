@@ -11,7 +11,8 @@ the body is the settings the copy was built from instead, its
 `fighter_meta.json`'s, where they are not `--base`'s, as a copy with the real
 neck's are, 2026-12-17; `ai_sees_body=true` always, since the AI takes the
 other's whole body in, one from before it saw that with no weight on it, and
-`ai_keeps_place=true` for one that practised with places, `ppo.py --places`;
+`ai_keeps_place=true` for one that practised with places, `ppo.py --places`, and
+`ai_looks_to_strike=true`, since practice shows it the other only while it strikes, blocks or is down;
 `--set
 NAME=VALUE` lays a setting over them),
 and `learner.pt`: `--base`'s learner with this actor in place of its own and
@@ -175,7 +176,7 @@ def main():
         (out / "ais" / "settings.txt").write_bytes(("\n".join(built) + "\n").encode("utf-8"))
     path = out / "ais" / "settings.txt"
     laid = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").split())
-    learned = ["ai_sees_body=true"] + (["ai_keeps_place=true"] if saved.get("places") else [])
+    learned = ["ai_sees_body=true", "ai_looks_to_strike=true"] + (["ai_keeps_place=true"] if saved.get("places") else [])
     laid.update(item.split("=", 1) for item in learned + args.set)
     path.write_bytes(("\n".join(f"{name}={value}" for name, value in laid.items()) + "\n").encode("utf-8"))
     if built and built != base_body:

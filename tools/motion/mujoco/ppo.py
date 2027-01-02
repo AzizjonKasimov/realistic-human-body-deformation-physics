@@ -62,8 +62,8 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fighter_env import (ACT, ACTION_SECONDS, ARM_PLACES, BACK_PAY, BLOCK, JOINTS, KICK, LEG_PLACES, MOVE, MOVE_AGE_MOST,  # noqa: E402
-                         NECK_AND_HEAD, OBS, PLACE, STAND, seen_now)
+from fighter_env import (ACT, ACTION_SECONDS, ADVANCE, ARM_PLACES, BACK_PAY, BLOCK, JOINTS, KICK, LEG_PLACES, MOVE, MOVE_AGE_MOST,  # noqa: E402
+                         NECK_AND_HEAD, OBS, PLACE, RETREAT, STAND, seen_now)
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet). With `--rises` their places tell it
@@ -111,13 +111,15 @@ def with_new_outs(rows: torch.Tensor, value: float = 0.0) -> torch.Tensor:
 
 
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
+# And where it is told to step in, and out.
+STEPS_SEEN = [MOVE + ADVANCE, MOVE + RETREAT]
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
 # turned it and the weight behind its fist last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
         "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose", "crowd",
         "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push",
         "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell", "kick_felled", "kick_over", "kick_back", "hurt", "hurt_fell",
-        "blocks", "rear", "other_down", "arms_left"]
+        "blocks", "rear", "other_down", "arms_left", "walks", "went", "pushes"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -435,6 +437,9 @@ def tally(info: torch.Tensor) -> dict[str, float]:
              / (blocks.sum() * ACTION_SECONDS / 60.0), "rear": of["rear"].sum() / of["punched"].sum(), "arms_left": of["arms_left"].mean(),
              "punched, down": (of["punched"] * (of["other_down"] > 0.5)).sum(), "landed, down": (of["landed"] * (of["other_down"] > 0.5)).sum(),
              "kicked, down": (of["kicked"] * (of["other_down"] > 0.5)).sum(), "kicks landed, down": (of["kick_landed"] * (of["other_down"] > 0.5)).sum()}
+    # How fast those go who are told to walk on, in, out and into the other, and how much of the time they are.
+    said |= {"walks": (of["walks"] != 0.0).float().mean(), "went in": over("went", (of["walks"] > 0.0) & (of["pushes"] < 0.5)),
+             "went out": over("went", of["walks"] < 0.0), "went into him": over("went", of["pushes"] > 0.5)}
     off = torch.rad2deg(torch.arccos(of["straight"].clamp(-1.0, 1.0)))
     said["straight landing"] = (off * landed).sum() / landed.sum()
     return dict(zip(said, torch.stack(list(said.values())).tolist()))
@@ -606,6 +611,19 @@ def main():
                              "copy with a block's bits (build_model.py)")
     parser.add_argument("--blockers", type=int, default=2,
                         help="with --kicks and --blocks: how many players who hold the block's key most of the time there are beside the others")
+    parser.add_argument("--holders", type=int, default=0,
+                        help="with --kicks: how many of the players hold a step's key, walk on and on with it, and press the rest meanwhile "
+                             "(pair_env.HOLDER)")
+    parser.add_argument("--walk-school", action="store_true",
+                        help="learn to walk on alone, in, out and into the other, while a step's key is held: the AI of --init, or of --fighter, "
+                             "answers all else (lay_moves.py --walker then teaches it)")
+    parser.add_argument("--pushed-school", action="store_true",
+                        help="learn to be walked into while he only stands, and to stay on his feet for it: the AI of --init, or of --fighter, "
+                             "answers all else (lay_moves.py --pushed then teaches it)")
+    parser.add_argument("--guard-times", type=float, default=1.0, metavar="TIMES",
+                        help="how many times fighter_env.GUARD_COST a hand off its guard costs: a walker paid for his speed let his sink")
+    parser.add_argument("--walk-pay", type=float, default=0.0, metavar="PAY",
+                        help="what an action of walking on at the speed asked pays (pair_env.WALK_PAY, WALK_SPEEDS)")
     parser.add_argument("--block-school", action="store_true",
                         help="with --blocks and --init: a learner for the moments alone in which a fighter blocks, as --guard-school is for "
                              "those of a kick coming: the AI of --fighter, or --init, answers all the rest, and the fighter copies the two into "
@@ -764,7 +782,7 @@ def main():
             actor.log_std += math.log(args.noise_scale)
     # With `--kick-school`, `--guard-school` or `--block-school`, the AI that answers whatever the learner does not.
     fighter = None
-    schools = args.kick_school + args.guard_school + args.block_school + args.fallen_school
+    schools = args.kick_school + args.guard_school + args.block_school + args.fallen_school + args.walk_school + args.pushed_school
     if schools:
         if (not (args.kicks and args.init) or schools > 1 or args.block_school and not args.blocks
                 or args.fallen_school and not args.hit_the_fallen):
@@ -794,6 +812,10 @@ def main():
         it blocks, and with `--fallen-school` those in which the other is down and it is not."""
         if args.fallen_school:
             return copies.copies.over_him()[:, None]
+        if args.pushed_school:
+            return copies.copies.pushed_now()[:, None]
+        if args.walk_school:
+            return (obs[:, STEPS_SEEN] > 0.5).any(dim=1, keepdim=True) & ~is_down(obs)
         if args.guard_school:
             return copies.copies.threatened()[:, None]
         if args.block_school:
@@ -810,6 +832,7 @@ def main():
     if "pair_gpu" in sys.modules and args.damage_pay != 1.0:
         raise SystemExit("--damage-pay must be set before pair_gpu is imported")
     fighter_env.LANDING_PAY *= args.damage_pay
+    fighter_env.GUARD_COST *= args.guard_times
     if args.grip:
         fighter_env.SOLE_GRIP = tuple(args.grip)
     if args.muscle_time:
@@ -827,7 +850,7 @@ def main():
     pair_env.PUSHES = args.pushes
     pair_env.EYES, pair_env.ENDS = args.eyes, args.ends
     pair_env.CROWDING, pair_env.PLACES = args.crowding, args.places
-    pair_env.PLACE_COST, pair_env.HURTS = args.place_cost, args.hurts
+    pair_env.PLACE_COST, pair_env.HURTS, pair_env.WALK_PAY = args.place_cost, args.hurts, args.walk_pay
     pair_env.HIT_COST, pair_env.UP_PAY, pair_env.LOW_COST = args.hit_cost, args.up_pay, args.low_cost
     pair_env.TIRING, pair_env.TIRED_ARMS, pair_env.PUNCH_CREEP = args.tiring, args.tired_arms, args.punch_creep
     if args.near_starts:
@@ -835,13 +858,19 @@ def main():
     if args.mashers:
         pair_env.PLAYERS = pair_env.PLAYERS_MASHING
     if args.kicks:
-        pair_env.KICKS, pair_env.PLAYERS = True, pair_env.players_kicking(args.kickers, args.blockers if args.blocks else 0)
+        pair_env.KICKS, pair_env.PLAYERS = True, pair_env.players_kicking(args.kickers, args.blockers if args.blocks else 0, args.holders)
         pair_env.KICK_TOWARD_SHARE, pair_env.KICK_PAY, pair_env.KICK_BACK_PAY = args.kick_toward, args.kick_pay, args.kick_back_pay
         if args.kick_room:
             pair_env.KICK_NEAR, pair_env.KICK_FAR = args.kick_room
     pair_env.BLOCKS, pair_env.ONE_PUNCH, pair_env.HIT_THE_FALLEN = args.blocks, args.one_punch, args.hit_the_fallen
     pair_env.LIMP, pair_env.ONE_DOWN, pair_env.FIST_TOWARD_SHARE = args.limp, args.one_down, args.fist_toward
     pair_env.KNOCKS, pair_env.LEAVES = args.knocks, args.leaves
+    if args.walk_school:
+        # Everybody walks in and out, and strikes at nobody, but for one in five who stands there to be walked into.
+        pair_env.HOLDER_STRIKES, pair_env.PLAYERS = False, np.array([pair_env.HOLDER] * 4 + [pair_env.IDLE])
+    if args.pushed_school:
+        # Half of them walk in on the other nearly all the time, and half only stand there.
+        pair_env.HOLDER_PUSHES, pair_env.PLAYERS = True, np.array([pair_env.HOLDER, pair_env.IDLE])
     if args.halfway is not None:
         pair_env.START_HALFWAY = args.halfway
     pair_env.FALLEN_NEAR = tuple(args.fallen_near or pair_env.FALLEN_NEAR)
@@ -946,7 +975,8 @@ def main():
                      "kick_up", "kick_out", "kick_fell_share", "kick_felled_share", "kick_hit", "kick_low", "low_blow_share", "kick_foul", "kick_back",
                      "hurt_share", "blows_falls_per_min", "blocks_share", "blocked_per_min", "head_hits_per_min_blocking",
                      "head_hits_per_min_standing", "body_hits_per_min_blocking", "body_hits_per_min_standing", "arms_left", "rear_share",
-                     "punches_at_the_fallen_per_min", "of_them_landed", "kicks_at_the_fallen_per_min", "of_those_landed"])
+                     "punches_at_the_fallen_per_min", "of_them_landed", "kicks_at_the_fallen_per_min", "of_those_landed",
+                     "walks_share", "walk_in_speed", "walk_out_speed", "push_speed"])
     down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
@@ -1177,6 +1207,8 @@ def main():
                 said["body hits at one who blocks"], said["body hits at one who stands"], said["arms_left"], said["rear"],
                 said["punched, down"] / fighter_minutes, said["landed, down"] / max(said["punched, down"], 1.0),
                 said["kicked, down"] / fighter_minutes, said["kicks landed, down"] / max(said["kicked, down"], 1.0)]
+        # How those walk whose players hold a step's key (`pair_env.HOLDER`).
+        row += [said["walks"], said["went in"], said["went out"], said["went into him"]]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -1197,7 +1229,8 @@ def main():
                   + (f"; BLOCKS {row[52]:.0%} of the time, stopping {row[53]:.0f} punches a minute of it, hit on the head {row[54]:.1f} times a minute (standing {row[55]:.1f}), "
                      f"in the body {row[56]:.1f} ({row[57]:.1f}), its arms at {row[58]:.0%}" if args.blocks else "")
                   + (f"; the rear arm throws {row[59]:.0%} of the punches" if args.one_punch else "")
-                  + (f"; at one who is down {row[60]:.1f} punches a minute, {row[61]:.0%} landing, and {row[62]:.1f} kicks, {row[63]:.0%}" if args.hit_the_fallen else ""), flush=True)
+                  + (f"; at one who is down {row[60]:.1f} punches a minute, {row[61]:.0%} landing, and {row[62]:.1f} kicks, {row[63]:.0%}" if args.hit_the_fallen else "")
+                  + (f"; WALKS {row[64]:.0%} of the time, in at {row[65]:+.2f} m/s, out at {row[66]:+.2f}, into the other at {row[67]:+.2f}" if args.holders else ""), flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)
             next_save += args.save_every

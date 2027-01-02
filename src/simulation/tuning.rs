@@ -70,6 +70,7 @@ named_settings!(
     ai_present_speeds,
     ai_sees_body,
     ai_keeps_place,
+    ai_looks_to_strike,
     muscle_rise,
     knockout_turn,
     knockout_spin,

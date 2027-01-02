@@ -471,8 +471,17 @@ impl Gesture {
     }
 }
 
+/// Which way a walk goes, as a gesture writes it (`fighter_move`).
+pub(crate) fn walk_word(way: i8) -> &'static str {
+    match way.signum() {
+        -1 => "left",
+        1 => "right",
+        _ => "off",
+    }
+}
+
 /// The move `part` of a gesture tells a fighter to make, if it is one: `jab`, `cross`, `punch` (with the arm he would take),
-/// `kick`, `block=on` and `block=off`, `step=in`, and `step=out`, the second fighter's with a 2 after the word; and `shove=60`, a shove of 60 N s on its trunk from
+/// `kick`, `block=on` and `block=off`, `step=in`, and `step=out`, `walk=left`, `walk=right` and `walk=off`, the second fighter's with a 2 after the word; and `shove=60`, a shove of 60 N s on its trunk from
 /// outside, back toward its rear foot (negative, forward).
 pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
     let (word, value) = match part.split_once('=') {
@@ -492,6 +501,9 @@ pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
         ("block", Some("off")) => Move::Block(false),
         ("step", Some("in")) => Move::StepIn,
         ("step", Some("out")) => Move::StepOut,
+        ("walk", Some("left")) => Move::Walk(-1),
+        ("walk", Some("right")) => Move::Walk(1),
+        ("walk", Some("off")) => Move::Walk(0),
         ("shove", Some(value)) => Move::Shoved(value.parse().ok()?),
         _ => return None,
     };
@@ -567,6 +579,7 @@ impl fmt::Display for Gesture {
                         Move::Block(false) => write!(f, ":block{who}=off")?,
                         Move::StepIn => write!(f, ":step{who}=in")?,
                         Move::StepOut => write!(f, ":step{who}=out")?,
+                        Move::Walk(way) => write!(f, ":walk{who}={}", walk_word(way))?,
                         Move::Shoved(newton_seconds) => write!(f, ":shove{who}={newton_seconds}")?,
                     }
                 }

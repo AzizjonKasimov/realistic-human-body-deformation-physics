@@ -409,7 +409,7 @@ fn go_over(seed: u64, does: Over, seconds: f64, limp: f64, near: f64) -> WentOve
 /// Two fighters on their feet who stand in one another, their hips `near` body heights apart, as when
 /// one has got up under the other: every part of each passes every part of the other until they are
 /// clear (`World::note_passing_parts`). They have stood `steps` steps before it.
-fn in_one_another(near: f64, steps: usize) -> World {
+pub(super) fn in_one_another(near: f64, steps: usize) -> World {
     let mut world = fighters_at(0.56);
     for _ in 0..steps {
         step_world(&mut world, &[]);
@@ -429,6 +429,7 @@ fn in_one_another(near: f64, steps: usize) -> World {
             world.passing_parts.push([a, b]);
         }
     }
+    world.passing_through = true;
     world
 }
 

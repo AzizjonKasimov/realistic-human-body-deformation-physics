@@ -1557,16 +1557,12 @@ pub fn create_side_fighters_with(
     world
 }
 
-/// How far before a lone boxer the fighter it boxes would stand, in body
-/// heights: a step out of reach.
-const SHADOW_AHEAD: f64 = 0.8;
-
 /// One side-view fighter alone, the very one that fights in the game
 /// ([`create_side_fighters`]), moved by the same AI, standing where the
 /// scenarios stand a body: the sandbox's boxer. Nobody stands before it, and
 /// the AI has only ever practised against somebody, so it boxes its shadow: it
-/// sees another fighter in its stance `SHADOW_AHEAD` before it, where nothing
-/// is.
+/// sees another fighter in its stance a step out of reach, where nothing is
+/// (`one_ai::NOBODY`).
 pub fn create_lone_boxer(materials: Materials) -> World {
     lone_boxer_on(materials, crate::scenarios::settings_given())
 }
@@ -1576,11 +1572,8 @@ pub(super) fn lone_boxer_on(mut materials: Materials, changed: Vec<(String, Stri
     let mut settings = super::ai_fighters::built_in_body();
     settings.extend(changed);
     crate::apply_settings(&mut materials, &settings).expect("settings checked as given");
-    let body = kept_side_fighter(materials);
-    let pair = side_fighters_from(body, SHADOW_AHEAD);
-    let shadow = super::one_ai::body_places(&pair, 0, 1);
-    let mut world = body.clone();
-    world.bodies[0].shadow = Some(shadow);
+    let mut world = kept_side_fighter(materials).clone();
+    world.bodies[0].shadow = true;
     world.hand_fighters_to(super::ai_fighters::trained_ai());
     world
 }

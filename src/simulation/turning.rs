@@ -20,8 +20,9 @@
 //!   there for a moment, before he strikes (`World::goes_there_first`): over him or beside him, mid-step
 //!   or not, he would else stamp on the floor and punch the air.
 //! - Two who stand in one another, both on their feet, as when one has got up under the other, each
-//!   take a step back (`World::in_one_another`): left to keep their places alone, they stood 0.05 to 0.35
-//!   body heights apart for as long as no key was pressed (2027-01-02).
+//!   take a step back (`World::in_one_another`), unless one of them walks, who then goes on through the other: left to
+//!   keep their places alone, they stood 0.05 to 0.35 body heights apart for as long as no key was pressed (2027-01-02).
+//!   Two who were clear of each other do not pass: who walks on into the other pushes him (`World::pushed`).
 //! - In his own frame he stands as he stood, so his AI, which has practised both sides, goes on as it
 //!   was. A step he was taking goes on the same way across the world: in was past the other, and is now
 //!   away from him.
@@ -32,8 +33,7 @@ use super::*;
 /// How far behind his hips the other's middle must lie for a fighter to turn round, in body heights: enough
 /// that one who stands right over him does not turn to and fro.
 const PAST: f64 = 0.05;
-/// How near each other, hip to hip, two on their feet stand in one another, in body heights. (No step
-/// brings them so near: `one_ai::PLACE_ROOM`.)
+/// How near each other, hip to hip, two on their feet who pass each other stand in one another, in body heights.
 const IN_ONE_ANOTHER: f64 = 0.30;
 
 impl World {
@@ -65,7 +65,7 @@ impl World {
                 .is_some_and(|ahead| ahead < 0.0)
     }
 
-    /// Whether fighter `body` and the other stand in one another, both on their feet.
+    /// Whether fighter `body` and the other stand in one another, both on their feet and passing each other still.
     pub(super) fn in_one_another(&self, body: usize) -> bool {
         let Some(other) = self.opponent_of(body) else {
             return false;
@@ -82,7 +82,7 @@ impl World {
         let up = ![body, other]
             .map(|one| self.fighter_fallen(one))
             .contains(&true);
-        up && (his - own).abs() < IN_ONE_ANOTHER * frame.height
+        up && self.passing_through && (his - own).abs() < IN_ONE_ANOTHER * frame.height
     }
 
     /// Which way side-view fighter `body` faces: 1 to the window's right, -1 to its left.

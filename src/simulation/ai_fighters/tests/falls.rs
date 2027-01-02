@@ -173,6 +173,7 @@ fn key_name(made: Move) -> String {
         Move::Block(held) => format!("block {}", if held { "on" } else { "off" }),
         Move::StepIn => "step in".to_string(),
         Move::StepOut => "step out".to_string(),
+        Move::Walk(way) => format!("walk {}", crate::scenarios::walk_word(way)),
         Move::Shoved(newton_seconds) => format!("shoved {newton_seconds} N s"),
     }
 }
@@ -360,6 +361,9 @@ pub(crate) fn gesture(moves: &[(usize, usize, Move)], steps: usize) -> String {
             Move::Block(false) => write!(gesture, ":block{who}=off"),
             Move::StepIn => write!(gesture, ":step{who}=in"),
             Move::StepOut => write!(gesture, ":step{who}=out"),
+            Move::Walk(way) => {
+                write!(gesture, ":walk{who}={}", crate::scenarios::walk_word(way))
+            }
             Move::Shoved(newton_seconds) => write!(gesture, ":shove{who}={newton_seconds}"),
         };
     }

@@ -38,6 +38,9 @@ pub enum Move {
     /// A step toward the other fighter, and one away.
     StepIn,
     StepOut,
+    /// Walk on to the window's right (1) or to its left (-1), whichever way it faces, until told to
+    /// stop (0): a step's key held (`World::walks_on`).
+    Walk(i8),
     /// Not a move the fighter makes but a shove it takes: a push on its
     /// trunk over a tenth of a second from outside, of so many newton
     /// seconds, back toward its rear foot (negative, forward), as a person
@@ -69,6 +72,10 @@ pub(super) const NEAREST_STAND: f64 = 0.50;
 /// (`World::note_passing_parts`): three quarters of it, a quarter of their
 /// flesh inside each other, where meeting all at once throws them apart.
 const PASSING_DEPTH: f64 = 0.75;
+/// How far apart the bones of two who passed each other must be to meet again, as a share of the flesh
+/// both carry, whose skin lies farther out here and there than that (`World::fighters_clear`): at 1.0 they
+/// pressed on each other with 280 N at once.
+const CLEAR_BY: f64 = 1.25;
 
 /// How long a fist that has landed goes on driving into what it hit before
 /// its punch counts as coming back, in seconds: bare fists stayed in contact
@@ -615,9 +622,8 @@ impl World {
             let kicks = stands == Stands::Leg && self.kicking(of as usize).is_some();
             stands == Stands::Striking || kicks
         };
-        let down = [a.0, b.0].map(|body| self.fighter_fallen(body as usize));
-        if down[0] != down[1] && !strikes(a.0, stands_a) && !strikes(b.0, stands_b) {
-            // Over one who is down the other walks (`turning.rs`).
+        if self.passing_through && !strikes(a.0, stands_a) && !strikes(b.0, stands_b) {
+            // Over one who is down the other walks, and out of one who got up under him (`turning.rs`).
             return false;
         }
         for (guards, (of, stands)) in [(stands_a, (b.0, stands_b)), (stands_b, (a.0, stands_a))] {
@@ -672,6 +678,8 @@ impl World {
             return;
         }
         self.note_arms_coming_back();
+        let down = (0..self.bodies.len()).any(|body| self.fighter_fallen(body));
+        self.passing_through = down || self.passing_through && !self.fighters_clear();
         // Each fighter's bones by the sheet of flesh they lie in.
         let mut parts: Vec<((u8, u8), Vec<usize>)> = Vec::new();
         for (index, bone) in self.bones.iter().enumerate() {
@@ -690,13 +698,12 @@ impl World {
         }
         parts.sort_by_key(|(part, _)| *part);
         let mut passing = std::mem::take(&mut self.passing_parts);
-        // (An arm passes as it is held beside its fighter; any part, while one of the two is down.)
-        let down = (0..self.bodies.len()).any(|body| self.fighter_fallen(body));
+        // (An arm passes as it is held beside its fighter; any part, while the two pass each other.)
         for (slot, (a, a_bones)) in parts.iter().enumerate() {
             for (b, b_bones) in &parts[slot + 1..] {
                 let arms =
                     fighter::arm_of_sheet(a.1).is_some() || fighter::arm_of_sheet(b.1).is_some();
-                if a.0 == b.0 || !(arms || down || passing.contains(&[*a, *b])) {
+                if a.0 == b.0 || !(arms || self.passing_through || passing.contains(&[*a, *b])) {
                     continue;
                 }
                 // How near their bones come, as a share of the flesh both
@@ -724,6 +731,31 @@ impl World {
             }
         }
         self.passing_parts = passing;
+    }
+
+    /// Whether no fighter's trunk, head or leg lies in another's trunk or head, or near enough to press
+    /// on it ([`CLEAR_BY`]; the practice's `PairPractice.bodies_clear`).
+    fn fighters_clear(&self) -> bool {
+        let trunk = |bone: &BoneSegment| {
+            matches!(
+                bone.part,
+                BonePart::Skull | BonePart::Spine | BonePart::Pelvis
+            )
+        };
+        let leg = |bone: &BoneSegment| {
+            matches!(bone.part, BonePart::Thigh | BonePart::Shin | BonePart::Foot)
+        };
+        let whole = |bone: &&BoneSegment| !bone.splinter && !bone.pinned;
+        (self.bones.iter().filter(whole))
+            .filter(|bone| trunk(bone) || leg(bone))
+            .all(|a| {
+                (self.bones.iter().filter(whole))
+                    .filter(|bone| bone.body != a.body && trunk(bone))
+                    .all(|b| {
+                        closest_segment_points(a.a, a.b, b.a, b.b).distance
+                            >= CLEAR_BY * (a.flesh + b.flesh)
+                    })
+            })
     }
 
     /// Notes, as a step begins, which of each side-view fighter's arms landed a punch and

@@ -129,10 +129,35 @@ KICK_THROUGH, KICK_THROUGH_MOST, KICK_TOUCHES = 0.4, 90.0, 1.0
 ONE_PUNCH = False
 
 
-def players_kicking(kickers: int, blockers: int = 0) -> np.ndarray:
-    """`PLAYERS_KICKING` with this many kickers, and so many who block."""
+# Players who hold a step's key, to walk on and on, and press everything else meanwhile, and change their mind when they like,
+# wherever the other stands: as people do (the user, 2027-01-02: "when hold left button to walk towars the oponent and then
+# would press punch then it often would not punch"). The players of before pressed one key at a time and mostly waited until what
+# it asked for was over. Ubisoft's simulated characters became quick to answer by practising with a player who moves the stick
+# at random and hard (DReCon, Bergamin et al. 2019).
+HOLDER, HOLD_EVERY = 7, 30
+# Whether they strike too, or only walk, in and out and into the other (`ppo.py --walk-school`), or nearly always in
+# (`--pushed-school`).
+HOLDER_STRIKES, HOLDER_PUSHES = True, False
+# A step's key held for this many actions, 0.27 s, is no tap any more, which takes one step: from then on his place lies
+# `PLACE_MOST` ahead of him the way he goes until it is let go, and then he stops `STOPS_IN` on (`World::walks_on`).
+TAP_ACTIONS, STOPS_IN = 8, 0.08
+# From how near, hip to hip in body heights, one who only stands gives way to one who walks into him, chest to chest then, by a
+# step back, as if its key had come (`World::pushed`): so who walks on into the other pushes him (the user, 2027-01-02: "when I
+# keeep coming towarsds the opponent then my character can start pushing the oponent with its weight"). Left to his own balance
+# he braced himself, and was moved 15 cm in two seconds, where he goes back 96 now; and a learner that learned nothing but to be
+# walked into leaned far back with a leg straight up (run pushed_a).
+PUSHED_FROM = 0.28
+# What an action of walking on pays at the speed asked, in metres a second, in and out (`ppo.py --walk-pay`), in place of what
+# standing in one's place does: by how fast his hips and feet go on average, no more for going faster, and as much less the
+# wrong way. People walk at 1.4 m/s. (Paid half as much again for 1.5 times that, he ran bent low with his hands at his belly, and
+# toppled who stood in his way: run walk_a, 2027-01-02.)
+WALK_PAY, WALK_SPEEDS, WALK_MOST = 0.0, (1.4, 1.2), 1.0
+
+
+def players_kicking(kickers: int, blockers: int = 0, holders: int = 0) -> np.ndarray:
+    """`PLAYERS_KICKING` with this many kickers, so many who block, and so many who hold their keys."""
     others = PLAYERS_KICKING[PLAYERS_KICKING != KICKER]
-    return np.concatenate([others, np.full(kickers, KICKER), np.full(blockers, BLOCKER)])
+    return np.concatenate([others, np.full(kickers, KICKER), np.full(blockers, BLOCKER), np.full(holders, HOLDER)])
 
 
 KICK_NEAR, KICK_FAR = 0.50, 0.72
@@ -216,8 +241,9 @@ KICK_FALLS = 1.5
 # it cut the punch before it off half way, so that of a player's keys in quick succession, or of
 # this practice's random ones, about half the punches never arrived.
 PUNCH_GOES_OUT = 0.2
-# Keys: none, the jab, the cross, a step in, a step out, a kick, a block (held).
-NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY, KICK_KEY, BLOCK_KEY = 0, 1, 2, 3, 4, 5, 6
+# Keys: none, the jab, the cross, a step in, a step out, a kick, a block (held), a step's key held from now on, in or out
+# (`HOLDER`), and let go.
+NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY, KICK_KEY, BLOCK_KEY, HOLD_IN, HOLD_OUT, LET_GO = range(10)
 # The punches paid by the damage they do (the user's decision, 2026-12-14:
 # "score it mostly based on the damage it made for the brain"): how much a
 # landing on the head changes how fast the struck head turns within a blow's
@@ -544,6 +570,12 @@ def drawn_key(player: int, pick: int, apart: float, fallen: bool = False, near: 
     `near` of it (`FALLEN_NEAR`) strikes at him (`HIT_THE_FALLEN`), or steps away from him, in a
     try in which he `leaves` (`LEAVES`), and in all before 2027-01-01, as the game walked the
     fighter left standing to its corner."""
+    if player == HOLDER:
+        if HOLDER_PUSHES:
+            return HOLD_IN if pick <= 5 else HOLD_OUT if pick == 6 else LET_GO if pick == 7 else NO_KEY
+        if not HOLDER_STRIKES and pick >= 5:
+            return NO_KEY
+        return (HOLD_IN, HOLD_IN, HOLD_OUT, HOLD_OUT, LET_GO, JAB_KEY, JAB_KEY, CROSS_KEY, KICK_KEY if KICKS else CROSS_KEY, NO_KEY)[pick]
     if player in (PRESSING, MASHING, KICKER, BLOCKER) and fallen:
         if not HIT_THE_FALLEN or leaves:
             return OUT_KEY if pick <= 6 else NO_KEY
@@ -951,6 +983,9 @@ class Side:
         self.arms_left, self.arms_took = np.ones(2), np.zeros(2)
         # How long its player holds the block's key still, and whether its arms stop what meets them (`BLOCKS`).
         self.block_left, self.guards = 0.0, False
+        # Which way its player holds a step's key, 1 in and -1 out, for how many actions he has, whether that walks it on by
+        # now (`TAP_ACTIONS`), and where it stood an action ago.
+        self.held, self.held_for, self.walks_on, self.stood_at = 0, 0, False, 0.0
         # How long it lies limp still (`LIMP`), and how near one who is down its player goes (`FALLEN_NEAR`).
         self.limp_left, self.near_him = 0.0, FALLEN_NEAR[1]
         # Whether its player walks away from one who is down (`LEAVES`).
@@ -978,7 +1013,7 @@ class PairPractice:
         self.punch_still = PUNCH_STILL
         self.pushes = PUSHES
         self.kicks = KICKS
-        self.hurts, self.place_cost, self.hit_cost, self.up_pay = HURTS, PLACE_COST, HIT_COST, UP_PAY
+        self.hurts, self.place_cost, self.hit_cost, self.up_pay, self.walk_pay = HURTS, PLACE_COST, HIT_COST, UP_PAY, WALK_PAY
         # Whether they block, and whether the AI picks a punch's arm (`BLOCKS`, `ONE_PUNCH`).
         self.blocks, self.one_punch = BLOCKS, ONE_PUNCH
         # Whether blows hurt in this try (`HURTS`), drawn by numbers of its own.
@@ -1157,6 +1192,7 @@ class PairPractice:
             s.foot_then, s.foot_speed = d.site_xpos[s.foot_ends].copy(), 0.0
             s.keys = []
             s.holds, s.aims, s.settled = False, 0.0, 0
+            s.held, s.held_for, s.walks_on = 0, 0, False
             s.last = np.zeros(ACT, dtype=np.float32)
             self._where_arms_are(s)
             s.knuckles_began = s.knuckles_then
@@ -1171,7 +1207,7 @@ class PairPractice:
             # (`_after`, a try the other's fall ends).
             s.jaw_began = self.jaw(k) - s.f.own(s.f.pelvis[1])
             s.others_before, s.others_began = None, self.others(k) - s.f.own(s.f.pelvis[1])
-            s.place = self.stands_at(k)
+            s.place = s.stood_at = self.stands_at(k)
             s.called = np.zeros((len(TIRES), 2))
             s.creep = r.uniform(0.0, self.punch_creep) if self.punch_creep > 0.0 else 0.0
         obs = np.stack([self.observe(k, None) for k in range(2)])
@@ -1196,8 +1232,22 @@ class PairPractice:
         fighter `k`'s own frame, a row each."""
         return self.sides[k].f.places(self.other(k).f.parts)
 
+    def looks(self, k: int) -> bool:
+        """Whether fighter `k` sees the other: while he strikes, blocks or gets up off the floor (`World::looks`)."""
+        s = self.sides[k]
+        strikes = s.punch is not None or s.kick is not None or any(key in (JAB_KEY, CROSS_KEY, KICK_KEY) for key in s.keys)
+        return s.floored or strikes or s.block_left > 1e-6
+
     def sees(self, k: int) -> tuple[np.ndarray, np.ndarray]:
-        """The other's jaw and the parts of his body as fighter `k` sees them: where they are, or, for one who is down with
+        """The other's jaw and the parts of his body as fighter `k` sees them: where they are, or, not looking at him, where a man
+        would stand in his stance a step ahead (`fighter_env.NOBODY`)."""
+        if self.looks(k):
+            return self.sees_him(k)
+        there = fe.NOBODY + [float(self.sides[k].f.own(self.sides[k].f.pelvis[1])[0]), 0.0]
+        return there[fe.JAW_PART], there
+
+    def sees_him(self, k: int) -> tuple[np.ndarray, np.ndarray]:
+        """The other's jaw and the parts of his body where they are, or, for a fighter `k` who is down with
         the middle of the other behind his hips, as far before them (`World::down_past_him`)."""
         jaw, others = self.jaw(k), self.others(k)
         if self.sides[k].floored and self.to_his_middle(k) < 0.0:
@@ -1207,16 +1257,34 @@ class PairPractice:
         return jaw, others
 
     def in_one_another(self) -> bool:
-        """Whether the two stand in one another, both on their feet (`IN_ONE_ANOTHER`)."""
-        return abs(self.apart()) < IN_ONE_ANOTHER and not any(s.floored for s in self.sides)
+        """Whether the two stand in one another, both on their feet and passing each other still (`IN_ONE_ANOTHER`)."""
+        return self.passing and abs(self.apart()) < IN_ONE_ANOTHER and not any(s.floored for s in self.sides)
 
-    def makes_room(self, k: int) -> None:
-        """Has fighter `k` take a step back from one it stands in, as if its key had come (`IN_ONE_ANOTHER`)."""
+    def makes_room(self, k: int, walks: list[bool], walks_in: bool) -> None:
+        """Has fighter `k`, who only stands, take a step back, as if its key had come, from one it stands in (`IN_ONE_ANOTHER`), unless one of
+        the two walks (`walks`), and so out of the other; and from the other who `walks_in` on him, chest to chest (`PUSHED_FROM`)."""
         s = self.sides[k]
         strikes = s.punch is not None or s.kick is not None
-        backs = s.walk_left > 0.0 and not s.walk_forward
-        if self.in_one_another() and not (strikes or backs or s.block_left > ACTION_SECONDS + 1e-6):
+        inside = self.in_one_another() and not any(walks)
+        pushed = walks_in and self.pushed() and not walks[k] and not any(o.floored for o in self.sides)
+        if (inside or pushed) and not (strikes or s.block_left > ACTION_SECONDS + 1e-6):
             s.keys.append(OUT_KEY)
+
+    def walks_on(self, k: int) -> None:
+        """A step's key held on past a tap walks fighter `k` on that way, his place as far ahead of him as it may lie, until it is let
+        go: then he stops (`World::walks_on`)."""
+        s, at = self.sides[k], self.stands_at(k)
+        was, held = s.walks_on, s.held != 0 and s.held_for >= TAP_ACTIONS
+        s.held_for = s.held_for + 1 if s.held else 0
+        s.walks_on = held and not s.floored and s.block_left <= ACTION_SECONDS + 1e-6
+        if s.walks_on:
+            s.place, s.walk_left, s.walk_forward = at + s.held * PLACE_MOST, PLACE_WALK_SECONDS + ACTION_SECONDS, s.held > 0
+        elif was and not s.floored:
+            s.place, s.walk_left = at + (STOPS_IN if s.walk_forward else -STOPS_IN), 0.0
+
+    def pushed(self) -> bool:
+        """Whether the two stand so near that who walks in pushes the other (`PUSHED_FROM`)."""
+        return 0.0 < self.apart() < PUSHED_FROM and not self.passing
 
     def goes_there_first(self, k: int) -> None:
         """Told to strike one who lies on the floor, fighter `k` first goes where his blow reaches him, and the key waits until he has stood
@@ -1226,7 +1294,9 @@ class PairPractice:
         low = float(self.data.site_xpos[o.jaw_site][2]) / self.H < LIES_UNDER or o.limp_left > 0.0
         strikes = [key for key in s.keys if key in (JAB_KEY, CROSS_KEY, KICK_KEY)]
         off, s.holds = math.inf, False
-        if strikes and o.floored and not s.floored and low:
+        # (Who walks away from him strikes as he goes.)
+        leaves = s.walks_on and not s.walk_forward
+        if strikes and o.floored and not s.floored and not leaves and low:
             off = min((self.to_his_middle(k) - reaches for reaches in STRIKE_FROM[int(strikes[-1] != KICK_KEY)]), key=abs)
         if abs(off) > STRIKE_WALKS or s.aims > STRIKE_WAITS - 1e-6:
             s.aims, s.settled = 0.0, 0
@@ -1243,7 +1313,7 @@ class PairPractice:
         if s.settled > STRIKE_SETTLES:
             s.aims, s.settled = 0.0, 0
             return
-        s.holds, s.aims = True, s.aims + ACTION_SECONDS
+        s.holds, s.aims, s.walks_on = True, s.aims + ACTION_SECONDS, False
         # (No farther at once than a step's key sends him.)
         s.place = self.stands_at(k) + (0.0 if there else min(max(off, -STEP_PLACE), STEP_IN_PLACE))
         s.walk_left, s.walk_forward = 0.0 if there else PLACE_WALK_SECONDS, off > 0.0
@@ -1256,8 +1326,7 @@ class PairPractice:
 
     def keep_place(self, k: int) -> None:
         """Fighter `k`'s place for its next action: moved by the last step's key
-        that came over the last one, if any, kept `CROWDING_ROOM` from the other's
-        hips, whatever brought it nearer, and within `PLACE_MOST` of where it
+        that came over the last one, if any, and within `PLACE_MOST` of where it
         stands; down, where it lies."""
         s, at = self.sides[k], self.stands_at(k)
         # (A step's key waits for a kick going out, `KICK_GOES_OUT`.)
@@ -1266,12 +1335,7 @@ class PairPractice:
             s.place = max(s.place, at) + STEP_IN_PLACE
         elif walked:
             s.place = min(s.place, at) - STEP_PLACE
-        # (Past each other, neither is in the other's way; nor is one who is down, as far as his middle.)
-        apart = self.apart()
-        room = apart - self.crowding_room if apart > 0.0 else math.inf
-        if self.other(k).floored and HIT_THE_FALLEN:
-            room = self.to_his_middle(k)
-        s.place = at if s.floored else min(max(min(s.place, at + room), at - PLACE_MOST), at + PLACE_MOST)
+        s.place = at if s.floored else min(max(s.place, at - PLACE_MOST), at + PLACE_MOST)
 
     def to_his_middle(self, k: int) -> float:
         """How far ahead of fighter `k`'s hips the middle of the other lies, half way from his hips to his jaw, along the
@@ -1291,7 +1355,7 @@ class PairPractice:
         standing still as it stood from `k`'s hips when the try began."""
         s = self.sides[k]
         trunk = s.f.trunk_seen(s.seats, s.seat_speeds) if s.f.turns_trunk else None
-        (jaw, others), others_before = self.sees(k), s.others_before
+        (jaw, others), others_before = self.sees(k), s.others_before if self.looks(k) else None
         if as_began:
             hips = s.f.own(s.f.pelvis[1])
             jaw, others, others_before = hips + s.jaw_began, hips + s.others_began, None
@@ -1797,7 +1861,7 @@ class PairPractice:
                 punch.landing_paid = fe.LANDING_PAY * share(turn, punch.landed_after) * straight_share(punch.landed_straight)
                 s.owed += punch.landing_paid
                 # (The one struck pays for the harm, however late it came.)
-                o.owed -= self.hit_cost * fe.LANDING_PAY * share(turn, 0.0)
+                o.owed -= self.hit_cost * fe.LANDING_PAY * share(turn, 0.0) * o.guards
                 if turn >= KNOCKOUT_TURN:
                     self.knocked_out = True
             o.blows = waiting
@@ -1860,7 +1924,7 @@ class PairPractice:
                     off = (fist - self.jaw(k)[1]) * fe.METRES / fe.PROPER_AIM
                     tally["proper"] += fe.PROPER_PUNCH_PAY * landing_share(punch.fastest, punch.age) * math.exp(-off * off)
         # The player's key on this step of the engine, if one comes.
-        every = {PACED: PACED_EVERY, MASHING: MASH_EVERY, KICKER: MASH_EVERY, BLOCKER: MASH_EVERY}.get(s.player, MOVE_EVERY)
+        every = {PACED: PACED_EVERY, MASHING: MASH_EVERY, KICKER: MASH_EVERY, BLOCKER: MASH_EVERY, HOLDER: HOLD_EVERY}.get(s.player, MOVE_EVERY)
         if s.player != IDLE and self.rng.integers(every) == 0:
             fallen, pick = self.other(k).floored, int(self.rng.integers(10))
             if fallen and HIT_THE_FALLEN:
@@ -1872,9 +1936,15 @@ class PairPractice:
                 stepping = s.walk_left > (PLACE_WALK_SECONDS - WALK_SECONDS if self.places else 0.0)
                 if stepping if key in (IN_KEY, OUT_KEY) else s.punch is not None or s.kick is not None:
                     key = NO_KEY
+            if key in (HOLD_IN, HOLD_OUT, LET_GO):
+                # A step's key goes down, which is a step's too, or comes up; down on the floor too, for when he is up again.
+                held = (key == HOLD_IN) - (key == HOLD_OUT)
+                key = NO_KEY if held in (0, s.held) else IN_KEY if held > 0 else OUT_KEY
+                s.held_for = s.held_for if held == s.held else 0
+                s.held = held
             # (Nothing for a fighter that is down to do but rise, and no blow at one: `RISES`. Nor another while one waits:
-            # `goes_there_first`.)
-            spared = (fallen and not HIT_THE_FALLEN or s.holds) and key in (JAB_KEY, CROSS_KEY, KICK_KEY)
+            # `goes_there_first`; nor at one whom he has walked past, whom he would turn round to in the game.)
+            spared = (fallen and not HIT_THE_FALLEN or s.holds or self.to_his_middle(k) < 0.0) and key in (JAB_KEY, CROSS_KEY, KICK_KEY)
             # (Nor any other while he holds the block's.)
             if key != NO_KEY and not s.floored and not spared and s.block_left <= 0.0:
                 if key == BLOCK_KEY:
@@ -1920,7 +1990,7 @@ class PairPractice:
         for s, o in zip(self.sides, self.sides[::-1]):
             if s.kick is not None and s.kick.touched_after is not None:
                 harm = harm_share(s.kick.felt, s.kick.low)
-                o.owed -= self.hit_cost * fe.LANDING_PAY * KICK_PAY * (harm - s.kick.cost)
+                o.owed -= self.hit_cost * fe.LANDING_PAY * KICK_PAY * (harm - s.kick.cost) * o.guards
                 s.kick.cost = harm
         pays, infos = [], []
         # How much nearer than `CROWDING_ROOM` the two stand, both on their feet.
@@ -1961,6 +2031,11 @@ class PairPractice:
                 # to 47 cm back: 2027-01-02.)
                 told = s.move in (fe.ADVANCE, fe.RETREAT, BLOCKING) or punch is not None and punch.over_him and off > 0.0
                 task = paid + share - (self.place_cost * (1.0 - share) if told else 0.0)
+                if s.walks_on and not s.floored:
+                    # Told to walk on, he is paid for how fast he goes that way (`WALK_PAY`).
+                    way, asked = (1.0, WALK_SPEEDS[0]) if s.walk_forward else (-1.0, WALK_SPEEDS[1])
+                    share = way * (self.stands_at(k) - s.stood_at) / ACTION_SECONDS * self.H / asked
+                    task = paid + self.walk_pay * min(max(share, -1.0), WALK_MOST)
             kick = s.kick
             if kick is not None:
                 # A kick is paid by the damage it does, and at first by how near a foot comes to him, wherever its
@@ -1982,6 +2057,9 @@ class PairPractice:
                         since = kick.age + ACTION_SECONDS - (kick.worst_after or kick.touched_after)
                         paid += earned * KICK_BACK_PAY * back_share(since)
                 task = paid + 1.0
+            # Which way it is told to walk on, how fast it goes that way, in metres a second, and whether it walks into the other.
+            walks = (1.0 if s.walk_forward else -1.0) if s.walks_on and not s.floored else 0.0
+            gone = walks * (self.stands_at(k) - s.stood_at) / ACTION_SECONDS * self.H
             weights = np.ones(JOINTS)
             if s.first_after_key:
                 weights[:] = 0.0
@@ -2005,7 +2083,7 @@ class PairPractice:
                 blades = weights[[arm[0] for arm in ARM_PLACES]]
                 jump += float(np.sum(blades * (action[fe.BLADES] - s.last[fe.BLADES]) ** 2) / JOINTS)
             # How far its face is off the other's as the action ends (`EYES`).
-            eyes = s.f.eyes_off(self.jaw(k))
+            eyes = s.f.eyes_off(self.sees(k)[0])
             ends = s.f.past_ends(legs=kick is None)
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
                    - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump - self.eyes * eyes
@@ -2032,7 +2110,8 @@ class PairPractice:
                     "kick_over": 0.0, "kick_back": 0.0,
                     "hurt": float(s.is_hurt), "hurt_fell": float(felled[k]),
                     "blocks": float(s.move == BLOCKING), "rear": 0.0, "kick_arms": 0.0, "other_down": float(was_down[1 - k]),
-                    "arms_left": float(s.arms_left.mean())}
+                    "arms_left": float(s.arms_left.mean()), "walks": walks, "went": gone,
+                    "pushes": float(walks > 0.0 and self.pushed())}
             if kick is not None and kick.landed_after is not None and not kick.counted:
                 kick.counted = True
                 info["kick_landed"], info["kick_speed"], info["kick_up"] = 1.0, kick.landed_speed, kick.landed_up
@@ -2054,12 +2133,17 @@ class PairPractice:
             pays.append(pay)
             infos.append(info)
         self._hurt_by_blows()
+        for k, s in enumerate(self.sides):
+            self.walks_on(k)
+        walks = [s.walk_left > 0.0 for s in self.sides]
+        walks_in = [walk and s.walk_forward for walk, s in zip(walks, self.sides)]
         for k, (s, info) in enumerate(zip(self.sides, infos)):
             self._follow_kick(s, info)
-            self.makes_room(k)
+            self.makes_room(k, walks, walks_in[1 - k])
             self.goes_there_first(k)
             self.keep_place(k)
             self._next_move(k, s, info, self.arrived(k))
+            s.stood_at = self.stands_at(k)
         for s, now in zip(self.sides, went):
             if s.floored:
                 # Down, it is asked to stand, with no step and no blow under way, nor any key waiting.
@@ -2075,7 +2159,9 @@ class PairPractice:
                 s.age = 0.0 if now else s.age
         # A knockout ends the try for both as a time limit does, as the
         # engine's pairs end it (`pairs.rs`).
-        out_of_time = self.knocked_out or self.time >= self.limit
+        # (So does walking past each other and out of one another, where the game turns both round.)
+        past = self.apart() < 0.0 and not self.passing
+        out_of_time = self.knocked_out or self.time >= self.limit or past
         if ONE_DOWN:
             out_of_time = out_of_time or not any(s.floored or s.limp_left > 0.0 or s.knock_in < math.inf for s in self.sides)
         ended = broke if self.rises else any(fell)
@@ -2111,7 +2197,7 @@ class PairPractice:
                 obs[k] = self.observe(k, s.before, as_began=fell[1 - k])
         if not ended and not self.knocked_out:
             for k, s in enumerate(self.sides):
-                s.before, s.others_before = s.f.reading(), self.sees(k)[1]
+                s.before, s.others_before = s.f.reading(), self.sees_him(k)[1]
         return obs, np.array(pays, dtype=np.float32), np.array(fell), np.array(ran_out), infos
 
     def feet_up(self, s: Side) -> float:
@@ -2148,8 +2234,8 @@ class PairPractice:
         """The punch of side `s`, fighter `k`, under way goes on or is over, and the keys that came over
         the action take effect, as the engine's AI fighters take them
         (`World::follow_punch`, `World::choose_move`): a punch's key starts
-        its punch, a step's key a walk, which goes before a punch under way
-        and, with places, ends as the fighter has `arrived`; and a block's key,
+        its punch, a step's key a walk, which
+        ends as the fighter has `arrived`; and a block's key,
         while it is held and no blow goes out or begins, the block."""
         s.first_after_key = False
         punch = s.punch
@@ -2222,12 +2308,7 @@ class PairPractice:
             s.move, s.age, s.first_after_key = (JAB if hand == 0 else CROSS), fe.PUNCH_CLOCK_START, True
             info["punched"], info["rear"] = 1.0, float(hand)
             return
-        # (With places, a step in with no room to go leaves a punch alone.)
-        if walked and s.punch is not None and s.walk_left > 0.0:
-            self.arm_strikes(s, s.punch.hand, False)
-            s.punch = None
-        if walked and s.kick is not None and s.walk_left > 0.0:
-            self._end_kick(s)
+        # (A step's key cuts no blow off: his place moves on with it.)
         if s.punch is not None or s.kick is not None:
             s.age += ACTION_SECONDS
             return
@@ -2242,7 +2323,7 @@ INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "lan
               "down", "rose", "crowd", "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up",
               "kick_told", "kick_push", "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell",
               "kick_felled", "kick_over", "kick_back", "hurt", "hurt_fell", "blocks", "rear", "kick_arms", "other_down",
-              "arms_left", "paid")
+              "arms_left", "paid", "walks", "went", "pushes")
 
 
 class PairList:

@@ -72,7 +72,6 @@ fn hammered(what: usize, meanwhile: Meanwhile, seed: usize, seconds: usize) -> G
     let each = std::env::var("RP_EACH").is_ok();
     let mut his_keys = RandomMoves::new(seed as u64 + 1);
     let mut world = fighters_at(0.60 + 0.02 * (seed % 8) as f64);
-    world.overlook_kicks(1, meanwhile == Meanwhile::Takes);
     let height = crate::world_frame().height;
     let mut out = Guarded::default();
     let mut blows = 0usize;
@@ -206,12 +205,10 @@ struct Done {
 }
 
 /// What each of ten kicks did, from where a kick lands, to one who has just raised his arms to block, or
-/// to one who takes them as they come. (One who blocks has to see them come, to bring his arms down to them;
-/// and now and then he leans out of the way of one.)
+/// to one who only stands there. (Now and then one who blocks leans out of the way of one.)
 fn ten_kicks(blocks: bool) -> Vec<Done> {
     all_in_order(10, |index| {
         let mut world = fighters_at([0.50, 0.55][index % 2]);
-        world.overlook_kicks(1, !blocks);
         let told = 106 + 5 * (index / 2);
         let mut done = Done {
             into_arms: 0.0,

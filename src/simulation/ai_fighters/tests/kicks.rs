@@ -3,10 +3,9 @@
 //! 2027-01-01, and `RP_TRIES=4` plays a quarter of them).
 //!
 //! From each of `SPACINGS` the left fighter is told one kick, at a fighter who stands
-//! still and gets out of its way by himself, at one who takes it as it comes, as the game's
-//! dummy does (`World::overlook_kicks`), at one who blocks (`guard.rs`) and at one who does
+//! still, at one who blocks (`guard.rs`) and at one who does
 //! as random keys tell him (`RandomMoves`), `RP_TRIES` times each (16), each a few steps
-//! later than the last; the 2.2 s after are watched. `RP_AT=takes,blocks` kicks at those
+//! later than the last; the 2.2 s after are watched. `RP_AT=stands,blocks` kicks at those
 //! alone.
 
 use super::landings::segments_apart;
@@ -20,30 +19,23 @@ use crate::simulation::side_fights::RandomMoves;
 /// kick, and too far for a kick to reach.
 const SPACINGS: [f64; 6] = [0.50, 0.55, 0.60, 0.65, 0.70, 0.90];
 
-/// What the one who is kicked does meanwhile: nothing, and he gets out of a kick's way, or
-/// takes it as it comes; or he has held the block's key for `RAISED` steps, or does as random
+/// What the one who is kicked does meanwhile: nothing, or he has held the block's key for `RAISED` steps, or does as random
 /// keys tell him.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Meanwhile {
     Stands,
-    Takes,
     Blocks,
     Fights,
 }
 
-pub(super) const MEANWHILE: [Meanwhile; 4] = [
-    Meanwhile::Stands,
-    Meanwhile::Takes,
-    Meanwhile::Blocks,
-    Meanwhile::Fights,
-];
+pub(super) const MEANWHILE: [Meanwhile; 3] =
+    [Meanwhile::Stands, Meanwhile::Blocks, Meanwhile::Fights];
 const RAISED: usize = 40;
 
 impl Meanwhile {
     pub(super) fn told(self) -> &'static str {
         match self {
             Meanwhile::Stands => "stands",
-            Meanwhile::Takes => "takes them",
             Meanwhile::Blocks => "blocks",
             Meanwhile::Fights => "fights",
         }
@@ -119,7 +111,6 @@ pub(super) fn torn_where(world: &World, index: usize) -> String {
 
 fn kick_once(spacing: f64, meanwhile: Meanwhile, seed: usize) -> Kicked {
     let mut world = fighters_at(spacing);
-    world.overlook_kicks(1, meanwhile == Meanwhile::Takes);
     let mut keys = RandomMoves::new(seed as u64 + 1);
     let told = 66 + 5 * seed;
     let mut out = Kicked::default();
@@ -407,38 +398,26 @@ fn the_step_a_kick_lands_in_is_drawn_as_its_foot_touches_him() {
     }
 }
 
-/// A fighter who stands gets out of a kick's way by himself, and one who overlooks kicks, as
-/// the game's dummy does, takes them: of ten each from where a kick lands, at least eight hurt
-/// him, and at least four fewer the one who sees them.
+/// A fighter who is told nothing stands there and takes a kick as it comes: what to do against it, a
+/// block or a step back, is for his player to press. Of ten from where a kick lands at least
+/// eight hurt him. (Until 2027-01-02 he leaned out of most by himself, and only the game's dummy took them.)
 #[test]
-fn one_who_overlooks_kicks_takes_them() {
-    let hurt = |overlooks: bool| {
-        let kicks = all_in_order(10, |index| {
-            let mut world = fighters_at([0.55, 0.60][index % 2]);
-            world.overlook_kicks(1, overlooks);
-            let told = 66 + 5 * (index / 2);
-            let mut joules = 0.0_f64;
-            for step in 0..told + 60 {
-                let kick = (step == told).then_some((0, Move::Kick));
-                step_world(&mut world, &kick.into_iter().collect::<Vec<_>>());
-                if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
-                    joules = joules.max(kick.hit);
-                }
+fn who_is_told_nothing_takes_the_kicks_that_come() {
+    let kicks = all_in_order(10, |index| {
+        let mut world = fighters_at([0.55, 0.60][index % 2]);
+        let told = 66 + 5 * (index / 2);
+        let mut joules = 0.0_f64;
+        for step in 0..told + 60 {
+            let kick = (step == told).then_some((0, Move::Kick));
+            step_world(&mut world, &kick.into_iter().collect::<Vec<_>>());
+            if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
+                joules = joules.max(kick.hit);
             }
-            joules
-        });
-        println!("overlooks them: {overlooks}, {kicks:.0?} J");
-        (kicks.iter().filter(|&&joules| joules >= 60.0)).count()
-    };
-    let (dummy, fighter) = (hurt(true), hurt(false));
-    assert!(
-        dummy >= 8,
-        "{dummy} of 10 kicks hurt one who overlooks them"
-    );
-    assert!(
-        fighter + 4 <= dummy,
-        "{fighter} hurt one who sees them, {dummy} one who does not"
-    );
+        }
+        joules
+    });
+    let hurt = kicks.iter().filter(|&&joules| joules >= 60.0).count();
+    assert!(hurt >= 8, "{hurt} of 10 kicks hurt him: {kicks:.0?} J");
 }
 
 /// What a kick in the belly did to one who stood there.

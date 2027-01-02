@@ -84,6 +84,29 @@ pub(crate) const JAW: usize = 3;
 /// Where each of `BODY_PARTS` is, in body heights in a fighter's own frame.
 pub(crate) type BodyPlaces = [Place; BODY_PARTS.len()];
 
+/// What an AI sees that does not look at the other fighter (`World::looks`), or has nobody before it: a
+/// man in his stance, his hips 0.8 body heights ahead of its own, a step out of reach, standing still. Each of
+/// `BODY_PARTS`, forward of its hips and up from the floor (`fighter_env.NOBODY`, which the practice shows).
+pub(crate) const NOBODY: BodyPlaces = [
+    (0.8000, 0.5072),
+    (0.8208, 0.6689),
+    (0.7855, 0.7976),
+    (0.7477, 0.8647),
+    (0.7295, 0.9368),
+    (0.7130, 0.7776),
+    (0.7963, 0.7945),
+    (0.5955, 0.6335),
+    (0.7137, 0.6279),
+    (0.5566, 0.7974),
+    (0.6393, 0.7791),
+    (0.6658, 0.2814),
+    (0.8861, 0.2694),
+    (0.7050, 0.0327),
+    (1.0390, 0.0683),
+    (0.6190, 0.0131),
+    (0.9701, 0.0133),
+];
+
 /// How many numbers the one AI sees of the other fighter's body, with
 /// `Materials::ai_sees_body`: each part's place from the AI's own hips and
 /// its speed, two each (`body_seen`). They come last, after its own last
@@ -101,13 +124,11 @@ pub(crate) const BLOCK_SEEN: usize = 1;
 /// How far a step's key moves the place of the one AI's fighter, in body
 /// heights, back (30 cm) and in (44 cm: at 30, the user, 2026-12-21: "now step
 /// in is a bit too short"), and how far off it that place may lie at most,
-/// with `Materials::ai_keeps_place`; and how near the other fighter's hips a
-/// step in may take its own: the practice's (`pair_env.STEP_PLACE`,
-/// `STEP_IN_PLACE`, `PLACE_MOST`, `CROWDING_ROOM`).
+/// with `Materials::ai_keeps_place`: the practice's (`pair_env.STEP_PLACE`,
+/// `STEP_IN_PLACE`, `PLACE_MOST`).
 pub(crate) const STEP_PLACE: f64 = 0.17;
 pub(crate) const STEP_IN_PLACE: f64 = 0.25;
-const PLACE_MOST: f64 = 0.30;
-pub(crate) const PLACE_ROOM: f64 = 0.45;
+pub(crate) const PLACE_MOST: f64 = 0.30;
 
 /// How near its place, in body heights, a fighter must stand for a step to
 /// end there, and how long after its key a step ends at the latest, in
@@ -127,21 +148,18 @@ pub(crate) fn stands_at(fighter: &Reading) -> f64 {
 /// The place of the one AI's fighter for its next action, with
 /// `Materials::ai_keeps_place`: `place` (none: a fighter just begun, or down,
 /// is at its place) as the step's key that came since its last action moves it
-/// (`stepped`, whether in), from where the fighter stands, `at`, or beyond;
-/// never nearer the other fighter than `PLACE_ROOM`, whatever brought it
-/// there, the `room` to there less than none where it stands too near; and
-/// never more than `PLACE_MOST` off (`pair_env.PairPractice.keep_place`).
-/// Kept so only from a step's key, as first built (2026-12-21), the place of a
-/// fighter that got up against the other, or crept up to it over a run of
-/// punches, was where it stood: two fighters 0.22 apart stayed so for good.
-pub(crate) fn place_kept(place: Option<f64>, at: f64, stepped: Option<bool>, room: f64) -> f64 {
+/// (`stepped`, whether in), from where the fighter stands, `at`, or beyond, and
+/// never more than `PLACE_MOST` off (`pair_env.PairPractice.keep_place`). How near the
+/// other stands does not matter: who walks on into him pushes him (the user, 2027-01-02: "I don't
+/// like that the fighters only come close to a certain distance and will not go beyond that").
+pub(crate) fn place_kept(place: Option<f64>, at: f64, stepped: Option<bool>) -> f64 {
     let place = place.unwrap_or(at);
     let moved = match stepped {
         Some(true) => place.max(at) + STEP_IN_PLACE,
         Some(false) => place.min(at) - STEP_PLACE,
         None => place,
     };
-    moved.min(at + room).clamp(at - PLACE_MOST, at + PLACE_MOST)
+    moved.clamp(at - PLACE_MOST, at + PLACE_MOST)
 }
 
 /// Where each of `BODY_PARTS` of side-view fighter `other` is, in fighter
