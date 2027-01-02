@@ -1229,12 +1229,9 @@ class PairPractice:
         return self.sides[k].f.places(self.other(k).f.parts)
 
     def looks(self, k: int) -> bool:
-        """Whether fighter `k` sees the other: while he strikes, blocks or gets up off the floor, and not yet on his way to kick one who
-        lies there (`World::looks`)."""
+        """Whether fighter `k` sees the other: while he strikes, blocks or gets up off the floor (`World::looks`)."""
         s = self.sides[k]
-        asked = [key for key in s.keys if key in STRIKE_KEYS][-1:]
-        asked = bool(asked) and not (s.holds and asked == [KICK_KEY])
-        strikes = s.punch is not None or s.kick is not None or asked
+        strikes = s.punch is not None or s.kick is not None or any(key in STRIKE_KEYS for key in s.keys)
         return s.floored or strikes or s.block_left > 1e-6
 
     def sees(self, k: int) -> tuple[np.ndarray, np.ndarray]:

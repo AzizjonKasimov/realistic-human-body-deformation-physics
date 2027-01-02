@@ -31,6 +31,9 @@ use crate::profile::Side;
 pub(super) const KNOCKOUT_SECONDS: f64 = 2.0;
 pub(super) const KNOCKOUT_MORE_SECONDS: f64 = 15.0;
 
+/// How long he lies limp at the least, in seconds, when he is brought round (`World::rouse`): he is done falling then.
+const ROUSED_SECONDS: f64 = 1.0;
+
 /// How long a knocked-out fighter's muscles take to come back to their full
 /// strength, in seconds, once it comes to.
 const COME_TO_SECONDS: f64 = 0.6;
@@ -133,6 +136,12 @@ impl Down {
     /// Whether it lies limp, knocked out and not yet come to.
     pub(super) fn limp_now(&self) -> bool {
         self.limp_until.is_some_and(|until| self.age < until)
+    }
+
+    /// Knocked out, it comes to now, or once it has lain there for [`ROUSED_SECONDS`].
+    fn roused(&mut self) {
+        let now = self.age.max(ROUSED_SECONDS);
+        self.limp_until = self.limp_until.map(|until| until.min(now));
     }
 
     /// It has been down `dt` seconds more: a fallen fighter moves at once, as
@@ -239,6 +248,18 @@ impl World {
             .and_then(|state| state.mover.as_ref())
             .and_then(|mover| mover.down.as_ref())
             .map_or(1.0, Down::strength)
+    }
+
+    /// Brings side-view fighter `body` round: one who lies knocked out comes to now, or once he has lain there for
+    /// [`ROUSED_SECONDS`]. For a game whose fighters go to their corners between two rounds.
+    pub fn rouse(&mut self, body: usize) {
+        let mover = self
+            .bodies
+            .get_mut(body)
+            .and_then(|state| state.mover.as_mut());
+        if let Some(down) = mover.and_then(|mover| mover.down.as_mut()) {
+            down.roused();
+        }
     }
 
     /// How long side-view fighter `body` has been down, in seconds, if it is.
@@ -413,6 +434,37 @@ pub(super) mod tests {
         assert!(second.abs_diff(rest) <= 1, "limp for {second} steps");
         assert!(limp[second].abs_diff(2 * first + rest) <= 3, "{limp:?}");
         assert_eq!(down.strength(), 1.0);
+    }
+
+    /// Knocked out for long, he comes to when he is brought round, but not before he is done falling; and one who
+    /// would come to sooner by himself does.
+    #[test]
+    fn one_who_is_brought_round_comes_to() {
+        let dt = 1.0 / 60.0;
+        // After how many seconds he comes to, knocked out for `out_for` and brought round from step `from` on.
+        let comes_to = |out_for: f64, from: usize| {
+            let mut down = Down::knocked_out(out_for);
+            let steps = (0..1200).find(|&step| {
+                if step >= from {
+                    down.roused();
+                }
+                down.wakes(dt);
+                !down.limp_now()
+            });
+            steps.expect("he never came to") as f64 * dt
+        };
+        for (out_for, from, asked) in [
+            (10.0, 6, ROUSED_SECONDS),
+            (10.0, 180, 3.0),
+            (0.5, 6, 0.5),
+            (4.0, 1200, 4.0),
+        ] {
+            let got = comes_to(out_for, from);
+            assert!(
+                (got - asked).abs() < 2.5 * dt,
+                "out for {out_for} s and brought round from step {from} on, he came to after {got:.2} s, not {asked}"
+            );
+        }
     }
 
     /// A joint of a fighter is asked for the turn within its range,

@@ -961,13 +961,9 @@ impl World {
     }
 
     /// Whether fighter `body`'s AI sees the other fighter as he is now: while it strikes, blocks, or gets up off
-    /// the floor, and, but with `Materials::ai_looks_to_strike`, at all other times. Told to kick a man on the floor it
-    /// sees him only once it stands where the kick reaches him (`goes_there_first`): looking at him on the way it went up to him at a fifth
-    /// of its pace, and of its kicks a third fewer landed (33 and 49 in 12 tries of 8 s). Told to punch him it does look: it has
-    /// to stoop for that, and from the quick walk it fell in 6 tries of 12, not in 1 (2027-01-02).
+    /// the floor, and, but with `Materials::ai_looks_to_strike`, at all other times.
     fn looks(&self, body: usize, ai: &AiMover) -> bool {
-        let asked = (ai.punch).is_some_and(|blow| !ai.holds || blow != Blow::Kick);
-        let strikes = asked || ai.punching() || self.kicking(body).is_some();
+        let strikes = ai.punch.is_some() || ai.punching() || self.kicking(body).is_some();
         !self.materials.ai_looks_to_strike || strikes || ai.blocks || ai.down
     }
 

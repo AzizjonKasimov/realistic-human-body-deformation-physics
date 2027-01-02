@@ -1683,7 +1683,7 @@ class PairGpu:
 
     def _looks(self) -> torch.Tensor:
         """`PairPractice.looks` of every fighter."""
-        strikes = self.s["p_on"].bool() | self.s["k_on"].bool() | (self.punch_key != pe.NO_KEY) & ~(self.holds & (self.punch_key == pe.KICK_KEY))
+        strikes = self.s["p_on"].bool() | self.s["k_on"].bool() | (self.punch_key != pe.NO_KEY)
         return self.floored | strikes | (self.block_left > 1e-6)
 
     def _observe(self, X, hips_x, hips_z, jaw_x, jaw_z, others, others_before, looks) -> torch.Tensor:
